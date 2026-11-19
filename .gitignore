@@ -1,3 +1,4 @@
 frames/
 frames_*/
 *.mp4
+*.o
