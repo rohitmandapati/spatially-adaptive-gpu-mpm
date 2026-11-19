@@ -2,3 +2,4 @@ frames/
 frames_*/
 *.mp4
 .venv*
+*.o
