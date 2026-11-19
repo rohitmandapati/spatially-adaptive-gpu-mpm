@@ -1,4 +1,6 @@
+
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
@@ -9,12 +11,8 @@
 #include <vector>
 
 // 2D weakly-compressible water MLS-MPM
-// Domain: [0,1] x [0,1]
-
-// Run this:
-
 // g++ -O3 -std=c++20 main.cpp -o water_2d
-// ./water_2d
+// ./water_2d 
 // ffmpeg -framerate 30 -i frames/frame_%04d.ppm -c:v libx264 -pix_fmt yuv420p water_2d.mp4
 
 constexpr int N = 128;
@@ -27,8 +25,8 @@ constexpr double BULK = 40.0;
 constexpr double GAMMA = 7.0;
 constexpr double VISCOSITY = 0.002;
 constexpr double SPACING = 0.55 * DX;
-constexpr double VOLUME = SPACING * SPACING;
-constexpr double MASS = RHO0 * VOLUME;
+double VOLUME = SPACING * SPACING;
+double MASS = RHO0 * VOLUME;
 
 struct Vec2 {
     double x = 0, y = 0;
@@ -66,17 +64,32 @@ std::vector<Node> grid(N*N);
 
 int index(int x, int y) { return x + N*y; }
 
-void initialize() {
-    // Initial rectangular water column
-    for (int j = 0; j < 100; ++j) {
-        for (int i = 0; i < 65; ++i) {
-            particles.push_back({
-                {0.10 + i*SPACING, 0.065 + j*SPACING},
-                {0, 0},
-                {},
-                1.0
-            });
-        }
+// Initialize an arbitrary number of particles
+// within the original water column
+void initialize(int count) {
+    particles.clear();
+    particles.reserve(count);
+
+    int cols = std::max(1, int(std::round(std::sqrt(count * 0.65))));
+    int rows = (count + cols - 1) / cols;
+
+    double sx = 64.0 * SPACING / std::max(1, cols - 1);
+    double sy = 99.0 * SPACING / std::max(1, rows - 1);
+
+    // Preserve original total water mass
+    VOLUME = 6500.0 * SPACING * SPACING / count;
+    MASS = RHO0 * VOLUME;
+
+    for (int k = 0; k < count; ++k) {
+        int i = k % cols;
+        int j = k / cols;
+
+        particles.push_back({
+            {0.10 + i*sx, 0.065 + j*sy},
+            {0, 0},
+            {},
+            1.0
+        });
     }
 }
 
@@ -93,7 +106,6 @@ void step() {
 
         Vec2 fx = cell - Vec2{double(bx), double(by)};
 
-        // Quadratic B-spline interpolation weights
         double wx[3] = {
             0.5 * std::pow(1.5-fx.x, 2),
             0.75 - std::pow(fx.x-1.0, 2),
@@ -106,12 +118,8 @@ void step() {
             0.5 * std::pow(fx.y-0.5, 2)
         };
 
-        // Tait equation of state
-        // Signed pressure is used for this simplified
-        // weakly-compressible fluid approximation.
         double pressure = BULK * (std::pow(1.0 / p.J, GAMMA) - 1.0);
 
-        // Stress: sigma = -pI + mu(C + C^T)
         Mat2 sigma{
             -pressure + 2*VISCOSITY*p.C.a,
             VISCOSITY*(p.C.b+p.C.c),
@@ -119,7 +127,6 @@ void step() {
             -pressure + 2*VISCOSITY*p.C.d
         };
 
-        // MLS-MPM stress contribution
         double scale = -DT * 4 * INV_DX * INV_DX * VOLUME * p.J;
 
         Mat2 affine{
@@ -129,7 +136,6 @@ void step() {
             MASS*p.C.d + scale*sigma.d
         };
 
-        // Scatter to 3x3 neighboring nodes
         for (int j = 0; j < 3; ++j) {
             for (int i = 0; i < 3; ++i) {
                 int gx = bx+i;
@@ -148,8 +154,7 @@ void step() {
                 Node& node = grid[index(gx,gy)];
 
                 node.mass += w*MASS;
-                node.v +=
-                    (p.v*MASS + affine*dpos)*w;
+                node.v += (p.v*MASS + affine*dpos)*w;
             }
         }
     }
@@ -165,7 +170,6 @@ void step() {
             node.v = node.v / node.mass;
             node.v.y += DT * GRAVITY;
 
-            // Slip boundary conditions
             if (x<3 && node.v.x<0) node.v.x=0;
             if (x>N-4 && node.v.x>0) node.v.x=0;
             if (y<3 && node.v.y<0) node.v.y=0;
@@ -221,13 +225,9 @@ void step() {
         p.v = new_v;
         p.C = new_C;
 
-        // Volume ratio evolution
         p.J *= std::exp(DT*(new_C.a+new_C.d));
-
-        // Advect particle
         p.x += p.v*DT;
 
-        // Keep particles within domain
         double lo=2*DX;
         double hi=1-2*DX;
 
@@ -250,8 +250,9 @@ void step() {
     }
 }
 
+
 // Rendering
-void render(int frame) {
+void render(int frame, int count) {
     constexpr int W=640, H=640;
     std::vector<unsigned char> img(W*H*3);
 
@@ -265,7 +266,7 @@ void render(int frame) {
         }
     }
 
-    // Draw each particle as a small disc
+    // Draw particles
     constexpr int R=3;
 
     for (const Particle& p : particles) {
@@ -284,43 +285,62 @@ void render(int frame) {
 
                 int k=3*(x+W*y);
 
-                img[k]=std::max(img[k],
-                    (unsigned char)43);
-                img[k+1]=std::max(img[k+1],
-                    (unsigned char)172);
-                img[k+2]=std::max(img[k+2],
-                    (unsigned char)236);
+                img[k]=std::max(img[k], (unsigned char)43);
+                img[k+1]=std::max(img[k+1], (unsigned char)172);
+                img[k+2]=std::max(img[k+2], (unsigned char)236);
             }
         }
     }
 
     std::ostringstream name;
-    name << "frames/frame_" << std::setfill('0') << std::setw(4) << frame << ".ppm";
+    name << "frames/" << count << "/frame_"
+         << std::setfill('0') << std::setw(4) << frame << ".ppm";
 
     std::ofstream out(name.str(), std::ios::binary);
     out << "P6\n" << W << " " << H << "\n255\n";
-    out.write(reinterpret_cast<const char*>(img.data()), std::streamsize(img.size()));
+    out.write(reinterpret_cast<const char*>(img.data()),
+              std::streamsize(img.size()));
 }
 
 int main(int argc, char** argv) {
     int frames = argc>1 ? std::max(1,std::atoi(argv[1])) : 180;
     int steps_per_frame = argc>2 ? std::max(1,std::atoi(argv[2])) : 45;
 
-    std::filesystem::create_directories("frames");
+    std::vector<int> counts = {
+        1000, 10000, 100000
+    };
 
-    initialize();
-    
-    std::cout << "Particles: " << particles.size() << "\nGrid: " << N << "x" << N << "\n";
+    std::ofstream csv("benchmark.csv");
+    csv << "particles,frame,time_ms\n";
 
-    for (int f=0; f<frames; ++f) {
-        render(f);
+    for (int count : counts) {
+        initialize(count);
 
-        for (int s=0; s<steps_per_frame; ++s)
-            step();
+        std::filesystem::create_directories(
+            "frames/" + std::to_string(count)
+        );
 
-        if (f%10==0)
-            std::cout << "Frame " << f << "/" << frames << "\n";
+        std::cout << "Benchmarking " << count << " particles\n";
+
+        for (int f = 0; f < frames; ++f) {
+            // Time only the simulation
+            auto start = std::chrono::steady_clock::now();
+
+            for (int s = 0; s < steps_per_frame; ++s)
+                step();
+
+            auto end = std::chrono::steady_clock::now();
+
+            double ms = std::chrono::duration<double, std::milli>(
+                end - start
+            ).count();
+
+            csv << count << "," << f << "," << ms << "\n";
+
+            // Render AFTER timing
+            render(f, count);
+        }
     }
 
-    std::cout << "Done.\n";
+    std::cout << "Done. Results saved to benchmark.csv\n";
 }
