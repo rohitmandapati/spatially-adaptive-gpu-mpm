@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -306,8 +307,35 @@ struct Display {
     }
 };
 
+// Writes the same picture as Display::draw to a binary PPM.
+void save_frame(const std::string& path, const std::vector<Particle>& particles) {
+    std::vector<unsigned char> image(window_size * window_size * 3);
+    auto plot = [&](int x, int y, unsigned char r, unsigned char g, unsigned char b) {
+        if (x < 0 || y < 0 || x >= window_size || y >= window_size) return;
+        unsigned char* pixel = &image[(size_t(y) * window_size + x) * 3];
+        pixel[0] = r; pixel[1] = g; pixel[2] = b;
+    };
+    for (size_t i = 0; i < image.size(); i += 3) { image[i] = 10; image[i+1] = 18; image[i+2] = 30; }
+    for (const Particle& p : particles) {
+        int x = int(p.x.x * (window_size - 1)) - 1, y = int((1 - p.x.y) * (window_size - 1)) - 1;
+        for (int dy = 0; dy < 3; ++dy)
+            for (int dx = 0; dx < 3; ++dx) plot(x + dx, y + dy, 48, 174, 244);
+    }
+    int inset = int(wall * (window_size - 1)), lo = inset - 2, hi = window_size - inset + 1;
+    for (int t = lo; t <= hi; ++t) {
+        plot(t, lo, 76, 94, 116); plot(t, hi, 76, 94, 116);
+        plot(lo, t, 76, 94, 116); plot(hi, t, 76, 94, 116);
+    }
+    FILE* file = std::fopen(path.c_str(), "wb");
+    if (!file) throw std::runtime_error("Cannot write " + path);
+    std::fprintf(file, "P6\n%d %d\n255\n", window_size, window_size);
+    std::fwrite(image.data(), 1, image.size(), file);
+    std::fclose(file);
+}
+
 int main(int argc, char** argv) {
     try {
+        std::string record_dir;
         bool headless = false, run_benchmark = false;
         int particle_count = default_particles;
         int frames = 0; // zero means interactive until closed
@@ -315,6 +343,7 @@ int main(int argc, char** argv) {
             std::string arg = argv[i];
             if (arg == "--headless") headless = true;
             else if (arg == "--benchmark") run_benchmark = true;
+            else if (arg == "--record" && i+1 < argc) { record_dir = argv[++i]; headless = true; }
             else if ((arg == "--frames" || arg == "--particles") && i+1 < argc) {
                 std::string value = argv[++i];
                 size_t used = 0;
@@ -327,13 +356,15 @@ int main(int argc, char** argv) {
                 }
             }
             else if (arg == "--help") {
-                std::puts("mpm_water [--particles N] [--headless] [--frames N] [--benchmark]\n"
+                std::puts("mpm_water [--particles N] [--headless] [--frames N] [--record DIR] [--benchmark]\n"
                           "Space: pause/resume. R: reset. Esc: quit.\n"
-                          "--headless defaults to 240 frames. --benchmark requires CUDA and runs five particle counts.");
+                          "--headless defaults to 240 frames. --record DIR runs headless and writes DIR/frame_NNNN.ppm.\n"
+                          "--benchmark requires CUDA and runs five particle counts.");
                 return 0;
             } else throw std::runtime_error("Unknown or incomplete argument: " + arg);
         }
         if (headless && !frames) frames = 240;
+        if (!record_dir.empty()) std::filesystem::create_directories(record_dir);
         cudaDeviceProp device{};
         cuda_check(cudaGetDeviceProperties(&device, 0));
         cuda_check(cudaSetDevice(0));
@@ -364,6 +395,11 @@ int main(int argc, char** argv) {
                 sim.download();
                 validate(sim.host);
                 ++frame;
+                if (!record_dir.empty()) {
+                    char name[32];
+                    std::snprintf(name, sizeof name, "/frame_%04d.ppm", frame);
+                    save_frame(record_dir + name, sim.host);
+                }
             }
             if (!headless) {
                 display.draw(sim.host);
