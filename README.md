@@ -5,3 +5,27 @@ To visualize CPU baselines, make sure to have ffmpeg installed for rendering wit
 To run the spatially adaptive gimp:
 
 After running `make` in the directory `cpu_sims/sa_gimp_water_2d`, run `./gimp_water [-n frames] [--mode adaptive|coarse|fine]`
+
+To build the uniform-grid water baseline, run `make` in `cpu_sims/water_2d`, then `./water_2d [frames] [steps-per-frame]` (or `make run FRAMES=180 STEPS=45`). It benchmarks 1k, 10k and 100k particles and writes per-frame timings to `benchmark.csv`.
+
+## Plotting benchmark timings
+
+`plotting/plot_benchmarks.py` plots per-frame simulation time and writes PNGs to a `plots/` directory next to its input file. Install its dependencies once from the repo root:
+
+```bash
+python3 -m venv .venv && source .venv/bin/activate && pip install -r plotting/requirements.txt
+```
+
+For `water_2d`, pass the generated CSV (one plot per particle count, `plots/particles_<n>.png`):
+
+```bash
+cd cpu_sims/water_2d && make run && python ../../plotting/plot_benchmarks.py benchmark.csv
+```
+
+For `sa_gimp_water_2d`, save the sim's stdout and pass that log (one plot per run, named after the log file, with particle count on a second axis since adaptive splitting changes it every frame):
+
+```bash
+cd cpu_sims/sa_gimp_water_2d && make && ./gimp_water -n 300 --mode adaptive | tee gimp_adaptive.log && python ../../plotting/plot_benchmarks.py gimp_adaptive.log
+```
+
+Use `--mode coarse` / `--mode fine` with a different log name (e.g. `gimp_coarse.log`) to compare against the uniform grids.
