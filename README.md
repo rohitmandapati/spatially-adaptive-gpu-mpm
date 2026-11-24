@@ -22,10 +22,10 @@ For `water_2d`, pass the generated CSV (one plot per particle count, `plots/part
 cd cpu_sims/water_2d && make run && python ../../plotting/plot_benchmarks.py benchmark.csv
 ```
 
-For `sa_gimp_water_2d`, save the sim's stdout and pass that log (one plot per run, named after the log file, with particle count on a second axis since adaptive splitting changes it every frame):
+For `sa_gimp_water_2d`, pipe the sim's per-frame output through `awk` to get a CSV in the same `particles,frame,time_ms` format (one plot per run, named after the CSV, with particle count on a second axis since adaptive splitting changes it every frame):
 
 ```bash
-cd cpu_sims/sa_gimp_water_2d && make && ./gimp_water -n 300 --mode adaptive | tee gimp_adaptive.log && python ../../plotting/plot_benchmarks.py gimp_adaptive.log
+cd cpu_sims/sa_gimp_water_2d && make && ./gimp_water -n 300 --mode adaptive | tee /dev/stderr | awk 'BEGIN { print "particles,frame,time_ms" } /^frame/ { print $6 "," $2 "," $(NF-1) }' > benchmark_adaptive.csv && python ../../plotting/plot_benchmarks.py benchmark_adaptive.csv
 ```
 
-Use `--mode coarse` / `--mode fine` with a different log name (e.g. `gimp_coarse.log`) to compare against the uniform grids.
+Use `--mode coarse` / `--mode fine` with a matching CSV name (e.g. `benchmark_coarse.csv`) to compare against the uniform grids.
