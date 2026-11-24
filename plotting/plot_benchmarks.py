@@ -1,53 +1,39 @@
 import argparse
-import re
 from pathlib import Path
 
 import pandas as pd
 import matplotlib.pyplot as plt
 
-# gimp_water stdout, e.g.
-# "frame   12  steps   1980  particles   2888 (by type: 2888 0 0)    631.4 ms"
-LOG_LINE = re.compile(r"^frame\s+(\d+).*?particles\s+(\d+).*?([\d.]+)\s*ms\s*$")
-
 parser = argparse.ArgumentParser(
-    description="Plot per-frame simulation time from a water_2d benchmark CSV "
-                "or a sa_gimp_water_2d stdout log."
+    description="Plot per-frame simulation time from a benchmark CSV with columns "
+                "particles,frame,time_ms (written by water_2d, or converted from "
+                "gimp_water output as shown in the README)."
 )
-parser.add_argument("input", help="benchmark.csv (water_2d) or saved gimp_water output")
+parser.add_argument("csv", help="Benchmark CSV file")
 args = parser.parse_args()
 
-input_path = Path(args.input).resolve()
+input_path = Path(args.csv).resolve()
 output_dir = input_path.parent / "plots"
 output_dir.mkdir(parents=True, exist_ok=True)
 
+df = pd.read_csv(input_path)
 
-def load_log(path):
-    rows = []
-    for line in path.read_text().splitlines():
-        m = LOG_LINE.match(line.strip())
-        if m:
-            rows.append((int(m[2]), int(m[1]), float(m[3])))
-    if not rows:
-        raise SystemExit(f"No 'frame ... particles ... ms' lines found in {path}")
-    return pd.DataFrame(rows, columns=["particles", "frame", "time_ms"])
+# A file may hold several runs back to back (water_2d runs 1k, 10k, 100k particles);
+# a new run starts wherever the frame number fails to increase.
+df["run"] = (df["frame"].diff() <= 0).cumsum()
+runs = [g for _, g in df.groupby("run")]
 
-
-with open(input_path) as f:
-    is_csv = f.readline().strip().startswith("particles,")
-
-if is_csv:
-    # One run per particle count; particle count is constant within a run.
-    df = pd.read_csv(input_path)
-    runs = [(f"particles_{n}", g) for n, g in df.groupby("particles")]
-else:
-    # A single run whose particle count may change every frame (adaptive splitting).
-    runs = [(input_path.stem, load_log(input_path))]
-
-for name, group in runs:
-    group = group.sort_values("frame")
+for i, group in enumerate(runs):
     times = group["time_ms"]
     first, last = group["particles"].iloc[0], group["particles"].iloc[-1]
+    # Particle count is constant for water_2d but changes every frame under
+    # adaptive splitting/merging in sa_gimp_water_2d.
     varying = group["particles"].nunique() > 1
+
+    if varying:
+        name = input_path.stem if len(runs) == 1 else f"{input_path.stem}_run{i}"
+    else:
+        name = f"particles_{first}"
 
     fig, ax = plt.subplots(figsize=(10, 5))
     ax.plot(group["frame"], times, marker="o", markersize=3, label="Frame time")
@@ -59,10 +45,10 @@ for name, group in runs:
         ax2.plot(group["frame"], group["particles"], color="gray", alpha=0.6,
                  label="Particles")
         ax2.set_ylabel("Particles")
-        title = f"MPM Benchmark - {input_path.stem} ({first:,} → {last:,} particles)"
-        handles = ax.get_legend_handles_labels()
-        handles2 = ax2.get_legend_handles_labels()
-        ax.legend(handles[0] + handles2[0], handles[1] + handles2[1], loc="lower right")
+        title = f"MPM Benchmark - {name} ({first:,} → {last:,} particles)"
+        h1, l1 = ax.get_legend_handles_labels()
+        h2, l2 = ax2.get_legend_handles_labels()
+        ax.legend(h1 + h2, l1 + l2, loc="lower right")
     else:
         title = f"MPM Benchmark - {first:,} Particles"
         ax.legend()
