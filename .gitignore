@@ -1,4 +1,6 @@
 frames/
 frames_*/
 *.mp4
+.venv*
 *.o
+cpu_sims/water_2d/water_2d

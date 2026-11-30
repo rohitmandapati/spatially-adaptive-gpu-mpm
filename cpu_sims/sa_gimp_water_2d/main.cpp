@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <string>
 #include "adaptive_grid.h"
 #include "render.h"
@@ -56,6 +57,11 @@ int main(int argc, char** argv) {
   std::filesystem::create_directories(dir);
   const real frameDt = 1.0 / 60;
 
+  // Same format as cpu_sims/water_2d/benchmark.csv, for plotting/plot_benchmarks.py.
+  const std::string csvPath = "benchmark_" + mode + ".csv";
+  std::ofstream csv(csvPath);
+  csv << "particles,frame,time_ms\n";
+
   for (int f = 0; f < frames; f++) {
     const auto t0 = std::chrono::steady_clock::now();
     sim.advance(frameDt);
@@ -71,6 +77,8 @@ int main(int argc, char** argv) {
     std::printf("frame %4d  steps %6d  particles %6zu (by type: %d %d %d)  %7.1f ms\n", f,
                 sim.steps(), sim.particles().size(), count[0], count[1], count[2], ms);
     std::fflush(stdout);
+    csv << sim.particles().size() << "," << f << "," << ms << "\n" << std::flush;
   }
+  std::printf("Results saved to %s\n", csvPath.c_str());
   return 0;
 }
