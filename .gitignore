@@ -8,3 +8,5 @@ build/
 *.png
 cpu_sims/sa_gimp_water_2d/gimp_water
 __pycache__/
+!cpu_sims/sa_gimp_water_2d/gimp_adaptive.png
+!gpu_sims/sa_gimp_water_2d/gpu_adaptive.png
