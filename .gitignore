@@ -4,3 +4,7 @@ frames_*/
 .venv*
 *.o
 cpu_sims/water_2d/water_2d
+build/
+*.png
+cpu_sims/sa_gimp_water_2d/gimp_water
+__pycache__/
