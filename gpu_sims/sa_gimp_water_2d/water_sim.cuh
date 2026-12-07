@@ -22,6 +22,7 @@ class GpuWaterSim {
   int count() const { return count_; }
   int capacity() const { return capacity_; }
   int steps() const { return steps_; }
+  void setSortInterval(int steps) { sortInterval_ = steps; }  // 0 disables the spatial sort
 
  private:
   real stableDt();
@@ -40,6 +41,7 @@ class GpuWaterSim {
   int* deviceCount_ = nullptr;          // particle count on the GPU, for appends in split
   int count_ = 0, capacity_ = 0;
   int steps_ = 0;
+  int sortInterval_ = 10;  // steps between spatial sorts of the particle array
 
   real* speeds_ = nullptr;  // per-particle |v|, reduced in stableDt
   real* maxSpeed_ = nullptr;

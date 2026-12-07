@@ -20,7 +20,6 @@ namespace {
 
 constexpr int kThreads = 256;
 constexpr int kMergeInterval = 20;  // steps between merge passes, as on the CPU
-constexpr int kSortInterval = 10;   // steps between spatial sorts of the particle array
 
 int blocks(int n) { return (n + kThreads - 1) / kThreads; }
 
@@ -458,7 +457,7 @@ void GpuWaterSim::step(real dt) {
 
   splitParticles();
   if (++steps_ % kMergeInterval == 0) mergeParticles();
-  if (steps_ % kSortInterval == 0) sortParticles();
+  if (sortInterval_ > 0 && steps_ % sortInterval_ == 0) sortParticles();
 }
 
 void GpuWaterSim::particlesToGrid() {
