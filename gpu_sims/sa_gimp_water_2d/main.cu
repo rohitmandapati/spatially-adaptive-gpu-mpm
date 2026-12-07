@@ -47,7 +47,7 @@ int main(int argc, char** argv) {
   int frames = 300;
   std::string mode = "adaptive";  // adaptive | coarse | fine
   std::string out, csvPath;
-  bool render = true, compare = false;
+  bool render = true, compare = false, cpuOnly = false;
   for (int a = 1; a < argc; a++) {
     if (!std::strcmp(argv[a], "-n") && a + 1 < argc) frames = std::atoi(argv[++a]);
     else if (!std::strcmp(argv[a], "--mode") && a + 1 < argc) mode = argv[++a];
@@ -55,13 +55,15 @@ int main(int argc, char** argv) {
     else if (!std::strcmp(argv[a], "--csv") && a + 1 < argc) csvPath = argv[++a];
     else if (!std::strcmp(argv[a], "--no-render")) render = false;
     else if (!std::strcmp(argv[a], "--compare")) compare = true;
+    else if (!std::strcmp(argv[a], "--cpu-only")) cpuOnly = true;
     else {
       std::printf("usage: %s [-n frames] [--mode adaptive|coarse|fine] [--out DIR] [--csv FILE] "
-                  "[--no-render] [--compare]\n"
+                  "[--no-render] [--compare] [--cpu-only]\n"
                   "  --out DIR    frame directory (default frames_<mode>)\n"
                   "  --csv FILE   write per-frame timings (frame,particles,gpu_ms,cpu_ms)\n"
                   "  --no-render  skip writing frames\n"
-                  "  --compare    also run the CPU sim and print its stats each frame\n",
+                  "  --compare    also run the CPU sim and print its stats each frame\n"
+                  "  --cpu-only   run only the CPU sim (no GPU needed); csv gpu_ms is left empty\n",
                   argv[0]);
       return 1;
     }
@@ -88,6 +90,23 @@ int main(int argc, char** argv) {
     WaterSim cpu(grid, WaterParams{}, isSolid, scene::kWall);
     cpu.addBlock(Vec2(scene::kBlockLo[0], scene::kBlockLo[1]),
                  Vec2(scene::kBlockHi[0], scene::kBlockHi[1]));
+
+    if (cpuOnly) {
+      const real frameDt = 1.0 / 60;
+      std::ofstream csv(csvPath);
+      csv << "mode,frame,steps,particles,gpu_ms,cpu_ms\n";
+      for (int f = 0; f < frames; f++) {
+        const auto c0 = std::chrono::steady_clock::now();
+        cpu.advance(frameDt);
+        const double cms =
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - c0).count();
+        print("cpu", f, cpu.steps(), cpu.particles().size(), stats(cpu.particles()), cms);
+        csv << mode << ',' << f << ',' << cpu.steps() << ',' << cpu.particles().size() << ",," << cms << '\n';
+        csv.flush();
+        std::fflush(stdout);
+      }
+      return 0;
+    }
 
     cudaDeviceProp device{};
     gpu::check(cudaGetDeviceProperties(&device, 0));

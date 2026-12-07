@@ -20,6 +20,7 @@ namespace {
 
 constexpr int kThreads = 256;
 constexpr int kMergeInterval = 20;  // steps between merge passes, as on the CPU
+constexpr int kSortInterval = 10;   // steps between spatial sorts of the particle array
 
 int blocks(int n) { return (n + kThreads - 1) / kThreads; }
 
@@ -225,6 +226,38 @@ __global__ void splitKernel(DeviceGrid g, gpu::Particle* particles, int count, i
   }
 }
 
+// Spreads the low 16 bits of v to the even bit positions.
+__device__ unsigned int spreadBits(unsigned int v) {
+  v &= 0xFFFF;
+  v = (v | (v << 8)) & 0x00FF00FF;
+  v = (v | (v << 4)) & 0x0F0F0F0F;
+  v = (v | (v << 2)) & 0x33333333;
+  v = (v | (v << 1)) & 0x55555555;
+  return v;
+}
+
+// Sort key: size class in the high bits, Z-order of the particle's finest-level cell
+// below. Particles of one class are contiguous, and within a class neighbours in memory
+// are neighbours in space, so a warp touches few grid nodes and one stencil level.
+__global__ void sortKeysKernel(DeviceGrid g, const gpu::Particle* particles, int count,
+                               unsigned long long* keys, int* ids) {
+  const int k = blockIdx.x * blockDim.x + threadIdx.x;
+  if (k >= count) return;
+  const gpu::Particle& p = particles[k];
+  const int R = g.res(g.finestLevel());
+  const int I = min(max(int(p.x.x * R), 0), R - 1);
+  const int J = min(max(int(p.x.y * R), 0), R - 1);
+  const unsigned int morton = spreadBits(I) | (spreadBits(J) << 1);
+  keys[k] = ((unsigned long long)p.type << 32) | morton;
+  ids[k] = k;
+}
+
+__global__ void gatherParticlesKernel(const gpu::Particle* src, const int* sortedIds, int count,
+                                      gpu::Particle* dst) {
+  const int k = blockIdx.x * blockDim.x + threadIdx.x;
+  if (k < count) dst[k] = src[sortedIds[k]];
+}
+
 constexpr unsigned long long kNoMerge = ~0ull;
 
 // Merge key: the particle's level-`type` cell, or kNoMerge if it is not finer than its
@@ -425,6 +458,7 @@ void GpuWaterSim::step(real dt) {
 
   splitParticles();
   if (++steps_ % kMergeInterval == 0) mergeParticles();
+  if (steps_ % kSortInterval == 0) sortParticles();
 }
 
 void GpuWaterSim::particlesToGrid() {
@@ -506,4 +540,19 @@ void GpuWaterSim::mergeParticles() {
   std::swap(particles_, spare_);
   count_ = kept + added;
   check(cudaMemcpy(deviceCount_, &count_, sizeof(int), cudaMemcpyHostToDevice));
+}
+
+// Reorders the particle array by (size class, Z-order of cell) so P2G/G2P read and
+// scatter coherently. Physics does not depend on particle order.
+void GpuWaterSim::sortParticles() {
+  if (count_ == 0) return;
+  const int n = count_;
+  sortKeysKernel<<<blocks(n), kThreads>>>(grid_, particles_, n, keys_, ids_);
+  checkLaunch();
+  const int keyBits = 32 + 8;  // 32 Morton bits plus the size class
+  check(cub::DeviceRadixSort::SortPairs(scratch_, scratchBytes_, keys_, sortedKeys_, ids_,
+                                        sortedIds_, n, 0, keyBits));
+  gatherParticlesKernel<<<blocks(n), kThreads>>>(particles_, sortedIds_, n, spare_);
+  checkLaunch();
+  std::swap(particles_, spare_);
 }

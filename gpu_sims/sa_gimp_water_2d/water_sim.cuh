@@ -32,6 +32,7 @@ class GpuWaterSim {
   void gridToParticles(real dt);
   void splitParticles();
   void mergeParticles();
+  void sortParticles();
 
   gpu::DeviceGrid grid_;
   gpu::Params params_;
