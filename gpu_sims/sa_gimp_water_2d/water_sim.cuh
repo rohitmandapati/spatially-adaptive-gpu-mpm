@@ -30,6 +30,7 @@ class GpuWaterSim {
   void enableProfile(bool on) { profile_ = on; }
   // Sums and clears the phase times (ms) recorded since the last call; syncs the device.
   std::array<double, kNumPhases> takeProfile();
+  void enableTrace(bool on) { trace_ = on; }  // per-step dt / vmax / count on stderr
   void setSortInterval(int steps) { sortInterval_ = steps; }  // 0 disables the spatial sort
 
  private:
@@ -50,7 +51,7 @@ class GpuWaterSim {
   int* deviceCount_ = nullptr;          // particle count on the GPU, for appends in split
   int count_ = 0, capacity_ = 0;
   int steps_ = 0;
-  bool profile_ = false;
+  bool profile_ = false, trace_ = false;
   struct PhaseEvents { Phase phase; cudaEvent_t begin, end; };
   std::vector<PhaseEvents> events_;  // grown on demand and reused; first usedEvents_ are live
   size_t usedEvents_ = 0;

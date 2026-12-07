@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdio>
 #include "gimp.cuh"
 
 using gpu::check;
@@ -99,6 +100,24 @@ __global__ void particlesToGridKernel(DeviceGrid g, Params P, const gpu::Particl
       atomicAddVec(&n.mv, (w * p.mass) * p.v);
       atomicAddVec(&n.f, (volStress * grad) * -1.0);
     }
+}
+
+// Trace only: print the first few real nodes whose new velocity is implausibly large.
+__device__ int traceBudget = 20;
+__global__ void traceNodesKernel(DeviceGrid g, real dt, int step) {
+  const int n = blockIdx.x * blockDim.x + threadIdx.x;
+  if (n >= g.nodeCount() || g.kinds[n] != gpu::Real) return;
+  const Node& node = g.nodes[n];
+  if (node.m <= 0) return;
+  const real speed = sqrt(node.vNew.x * node.vNew.x + node.vNew.y * node.vNew.y);
+  if (speed < 5000 || atomicSub(&traceBudget, 1) <= 0) return;
+  int l = 0;
+  while (n >= g.offset[l + 1]) l++;
+  const int r = g.res(l) + 1, local = n - g.offset[l];
+  printf("node step %d level %d i %d j %d m %.3e |mv| %.3e |f| %.3e |f/m| %.3e |vNew| %.3e dt %.3e\n",
+         step, l, local % r, local / r, node.m, sqrt(node.mv.x * node.mv.x + node.mv.y * node.mv.y),
+         sqrt(node.f.x * node.f.x + node.f.y * node.f.y),
+         sqrt(node.f.x * node.f.x + node.f.y * node.f.y) / node.m, speed, dt);
 }
 
 // One thread per node of level l (l > 0); ghosts push m, mv, f to level l-1 with atomicAdd.
@@ -470,6 +489,9 @@ real GpuWaterSim::stableDt() {
   const real dx = grid_.dx(grid_.finestLeafLevel);
   const real dtWave = params_.cfl * dx / (c + vmax);
   const real dtVisc = 0.25 * params_.density * dx * dx / std::max<real>(params_.viscosity, 1e-12);
+  if (trace_)
+    std::fprintf(stderr, "dt step %d vmax %.6g dtWave %.6g dtVisc %.6g count %d\n", steps_, double(vmax),
+                 double(dtWave), double(dtVisc), count_);
   return std::min(dtWave, dtVisc);
 }
 
@@ -493,6 +515,7 @@ void GpuWaterSim::step(real dt) {
   timed(kG2P, [&] { gridToParticles(dt); });
 
   timed(kSplit, [&] { splitParticles(); });
+  if (trace_) std::fprintf(stderr, "split-done step %d count %d\n", steps_, count_);
   if (++steps_ % kMergeInterval == 0) timed(kMerge, [&] { mergeParticles(); });
   if (sortInterval_ > 0 && steps_ % sortInterval_ == 0) timed(kSort, [&] { sortParticles(); });
 }
@@ -514,6 +537,10 @@ void GpuWaterSim::restrictToReal() {
 void GpuWaterSim::updateGrid(real dt) {
   updateGridKernel<<<blocks(grid_.nodeCount()), kThreads>>>(grid_, params_, dt);
   checkLaunch();
+  if (trace_) {
+    traceNodesKernel<<<blocks(grid_.nodeCount()), kThreads>>>(grid_, dt, steps_);
+    checkLaunch();
+  }
 }
 
 // Coarsest to finest, so every ghost's parents are already known.
