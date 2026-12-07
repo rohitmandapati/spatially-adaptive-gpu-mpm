@@ -25,6 +25,54 @@ python3 make_apng.py frames_adaptive gpu_adaptive.png 60
 | `--out DIR` | frame directory (default `frames_<mode>`); must be on shared storage, not `/tmp` |
 | `--no-render` | skip writing frames |
 | `--compare` | also step the CPU sim and print its stats each frame |
+| `--cpu-only` | run only the CPU sim (no GPU needed, e.g. on the login node) |
+| `--no-sort` | disable the periodic Morton/level sort of the particle array |
+| `--profile` | add per-phase GPU ms columns to the csv (CUDA events, ~15% overhead) |
+| `--trace` | per-step `dt` / max speed on stderr; print grid nodes with \|v\| > 5000 |
+| `--base-res N` | coarsest cells per side (default 64); each doubling gives ~4x the particles |
+
+`run_sweep.sh OUT.csv` runs the sort on/off comparison over several `--base-res` values
+in one GPU job.
+
+## Known limitations
+
+**The sim blows up at `--base-res 128` and above (CPU and GPU alike).** Results in the
+report are all at the default resolution, 64, which runs 300 frames cleanly.
+
+- `dt` is the simulated time one step advances. Each frame is 1/60 s, split into steps
+  whose size is set by the fastest particle (CFL):
+  `dt = cfl * dx / (sound speed + max speed)`. Normally `dt` is ~4.9e-5 s at res 128,
+  about 360 steps per frame.
+- The grid update divides by node mass (`v = mv / m`, `a = f / m`) and only skips nodes
+  with `m <= 0`. Some nodes end up with almost no mass (1e-19 to 1e-24, against ~1e-6
+  normally) but a force that is not correspondingly small, so `|f / m|` reaches ~1e8 and
+  the node velocity thousands of units.
+- Usually no particle puts real weight on such a node, so nothing happens (they appear
+  from step ~3500 on). Near frame 50, a particle picks one up at nearly full weight: its
+  speed jumps from 2.79 to 8319 in one step, then grows to ~1e45. `dt` collapses to
+  ~1e-49, so a frame would need ~1e27 steps and never finishes; the run looks hung.
+- The unmodified CPU code does the same at res 128 (frame 54 takes 995 steps instead of
+  ~365, then it hangs in frame 56). So it is a limitation of this SA-GIMP implementation,
+  not of the GPU port; the GPU hits it a few frames earlier because parallel atomics sum
+  in a different order.
+- The usual MPM fix is a small-mass cutoff (treat nodes below it as empty). Not applied,
+  to keep the GPU a faithful port of the CPU code. Found with `--trace`.
+
+**Morton/level sort is ~4.4% slower at the default scene** (~26k particles at the peak):
+11.7 s vs 11.1 s over 300 frames. At this size the particle data (~2.3 MB) fits in the
+V100's 6 MB L2 and the step is dominated by fixed per-step costs, so there is little for
+the sort to win back. Larger counts could not be tested because of the blow-up above.
+
+**Per-step overhead dominates at the default scene.** From `--profile` over 300 frames:
+P2G 19%, G2P 17%, grid passes (clear, restrict, update, prolong) ~33%, `stable_dt` 10%,
+split + merge ~14%, gaps between kernels ~6%. The grid passes and syncs cost the same
+every frame regardless of particle count; the grid is only ~87k nodes, so those kernels
+are short and likely launch/latency-bound (inferred, not traced with `nsys`).
+
+**CPU and GPU agree closely but not bit-for-bit.** Same grid, seed, formulas, constants
+and `double` precision. Particle counts are identical through frame 10, then drift from
+floating-point summation order: 0.2% apart at the peak, 2.3% at frame 299; total steps
+differ by 0.04%.
 
 ## Files
 
@@ -37,3 +85,4 @@ python3 make_apng.py frames_adaptive gpu_adaptive.png 60
 | `gpu_types.cuh` | device `Vec2`, `Mat2`, `Particle`, `Node`, `Params` |
 | `scene.h` | scene constants and obstacle; keep in sync with the CPU `main.cpp` |
 | `render.cpp` | same frame image as the CPU `render.cpp` |
+| `run_sweep.sh` | sort on/off sweep over `--base-res` |
