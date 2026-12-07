@@ -403,6 +403,7 @@ GpuWaterSim::GpuWaterSim(const AdaptiveGrid& grid, const WaterParams& params, re
 }
 
 GpuWaterSim::~GpuWaterSim() {
+  for (PhaseEvents& e : events_) { cudaEventDestroy(e.begin); cudaEventDestroy(e.end); }
   for (void* p : {(void*)spare_, (void*)merged_, (void*)keys_, (void*)sortedKeys_,
                   (void*)runKeys_, (void*)ids_, (void*)sortedIds_, (void*)runCounts_,
                   (void*)runOffsets_, (void*)keep_, (void*)mergedFlag_, (void*)numRuns_,
@@ -423,6 +424,40 @@ void GpuWaterSim::download(std::vector<Particle>& out) const {
 }
 
 // Same formula as WaterSim::stableDt, with the max speed reduced on the GPU.
+const char* GpuWaterSim::phaseName(int p) {
+  static const char* names[] = {"stable_dt", "clear_grid", "p2g",   "restrict", "update_grid",
+                                "prolong",   "g2p",        "split", "merge",    "sort"};
+  return names[p];
+}
+
+template <class F>
+void GpuWaterSim::timed(Phase phase, F&& f) {
+  if (!profile_) { f(); return; }
+  if (usedEvents_ == events_.size()) {
+    PhaseEvents e{phase, nullptr, nullptr};
+    check(cudaEventCreate(&e.begin));
+    check(cudaEventCreate(&e.end));
+    events_.push_back(e);
+  }
+  PhaseEvents& e = events_[usedEvents_++];
+  e.phase = phase;
+  check(cudaEventRecord(e.begin));
+  f();
+  check(cudaEventRecord(e.end));
+}
+
+std::array<double, GpuWaterSim::kNumPhases> GpuWaterSim::takeProfile() {
+  std::array<double, kNumPhases> ms{};
+  if (usedEvents_ > 0) check(cudaEventSynchronize(events_[usedEvents_ - 1].end));
+  for (size_t i = 0; i < usedEvents_; i++) {
+    float t = 0;
+    check(cudaEventElapsedTime(&t, events_[i].begin, events_[i].end));
+    ms[events_[i].phase] += t;
+  }
+  usedEvents_ = 0;
+  return ms;
+}
+
 real GpuWaterSim::stableDt() {
   real vmax = 0;
   if (count_ > 0) {
@@ -440,7 +475,9 @@ real GpuWaterSim::stableDt() {
 
 void GpuWaterSim::advance(real frameDt) {
   for (real t = 0; t < frameDt;) {
-    const real dt = std::min(stableDt(), frameDt - t);
+    real dtStable = 0;
+    timed(kStableDt, [&] { dtStable = stableDt(); });
+    const real dt = std::min(dtStable, frameDt - t);
     step(dt);
     t += dt;
   }
@@ -448,16 +485,16 @@ void GpuWaterSim::advance(real frameDt) {
 
 // Same order as WaterSim::step.
 void GpuWaterSim::step(real dt) {
-  check(cudaMemset(grid_.nodes, 0, grid_.nodeCount() * sizeof(Node)));
-  particlesToGrid();
-  restrictToReal();
-  updateGrid(dt);
-  prolongToGhosts();
-  gridToParticles(dt);
+  timed(kClearGrid, [&] { check(cudaMemset(grid_.nodes, 0, grid_.nodeCount() * sizeof(Node))); });
+  timed(kP2G, [&] { particlesToGrid(); });
+  timed(kRestrict, [&] { restrictToReal(); });
+  timed(kUpdateGrid, [&] { updateGrid(dt); });
+  timed(kProlong, [&] { prolongToGhosts(); });
+  timed(kG2P, [&] { gridToParticles(dt); });
 
-  splitParticles();
-  if (++steps_ % kMergeInterval == 0) mergeParticles();
-  if (sortInterval_ > 0 && steps_ % sortInterval_ == 0) sortParticles();
+  timed(kSplit, [&] { splitParticles(); });
+  if (++steps_ % kMergeInterval == 0) timed(kMerge, [&] { mergeParticles(); });
+  if (sortInterval_ > 0 && steps_ % sortInterval_ == 0) timed(kSort, [&] { sortParticles(); });
 }
 
 void GpuWaterSim::particlesToGrid() {

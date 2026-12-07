@@ -1,6 +1,7 @@
 #pragma once
 // GPU port of WaterSim (cpu_sims/sa_gimp_water_2d/water_sim.h): weakly compressible
 // water on an adaptive GIMP grid, explicit symplectic Euler.
+#include <array>
 #include <vector>
 #include "adaptive_grid.h"
 #include "device_grid.cuh"
@@ -22,9 +23,17 @@ class GpuWaterSim {
   int count() const { return count_; }
   int capacity() const { return capacity_; }
   int steps() const { return steps_; }
+  // Per-phase GPU timing (CUDA events) for the profile plot; off by default.
+  enum Phase { kStableDt, kClearGrid, kP2G, kRestrict, kUpdateGrid, kProlong, kG2P, kSplit,
+               kMerge, kSort, kNumPhases };
+  static const char* phaseName(int p);
+  void enableProfile(bool on) { profile_ = on; }
+  // Sums and clears the phase times (ms) recorded since the last call; syncs the device.
+  std::array<double, kNumPhases> takeProfile();
   void setSortInterval(int steps) { sortInterval_ = steps; }  // 0 disables the spatial sort
 
  private:
+  template <class F> void timed(Phase phase, F&& f);
   real stableDt();
   void particlesToGrid();
   void restrictToReal();
@@ -41,6 +50,10 @@ class GpuWaterSim {
   int* deviceCount_ = nullptr;          // particle count on the GPU, for appends in split
   int count_ = 0, capacity_ = 0;
   int steps_ = 0;
+  bool profile_ = false;
+  struct PhaseEvents { Phase phase; cudaEvent_t begin, end; };
+  std::vector<PhaseEvents> events_;  // grown on demand and reused; first usedEvents_ are live
+  size_t usedEvents_ = 0;
   int sortInterval_ = 10;  // steps between spatial sorts of the particle array
 
   real* speeds_ = nullptr;  // per-particle |v|, reduced in stableDt
