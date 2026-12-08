@@ -31,11 +31,15 @@ class GpuWaterSim {
   // Sums and clears the phase times (ms) recorded since the last call; syncs the device.
   std::array<double, kNumPhases> takeProfile();
   void enableTrace(bool on) { trace_ = on; }  // per-step dt / vmax / count on stderr
+  void setFusedDt(bool on) { fusedDt_ = on; }  // max speed from G2P, one host sync per step
   void setSortInterval(int steps) { sortInterval_ = steps; }  // 0 disables the spatial sort
 
  private:
   template <class F> void timed(Phase phase, F&& f);
+  struct DeviceScalars { int count; int pad; unsigned long long maxSpeedBits; };
   real stableDt();
+  real maxSpeedSlow();
+  void fetchScalars();
   void particlesToGrid();
   void restrictToReal();
   void updateGrid(real dt);
@@ -51,7 +55,10 @@ class GpuWaterSim {
   int* deviceCount_ = nullptr;          // particle count on the GPU, for appends in split
   int count_ = 0, capacity_ = 0;
   int steps_ = 0;
-  bool profile_ = false, trace_ = false;
+  bool profile_ = false, trace_ = false, fusedDt_ = true;
+  bool vmaxValid_ = false;  // vmaxCache_ is the exact max speed of the current particles
+  real vmaxCache_ = 0;
+  unsigned long long* maxSpeedBits_ = nullptr;  // inside the deviceCount_ allocation
   struct PhaseEvents { Phase phase; cudaEvent_t begin, end; };
   std::vector<PhaseEvents> events_;  // grown on demand and reused; first usedEvents_ are live
   size_t usedEvents_ = 0;

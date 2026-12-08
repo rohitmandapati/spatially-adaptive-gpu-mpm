@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
+#include <cstring>
 #include "gimp.cuh"
 
 using gpu::check;
@@ -83,8 +84,9 @@ __global__ void speedsKernel(const gpu::Particle* particles, int count, real* sp
 
 // One thread per particle; scatter m, mv, f with atomicAdd. (WaterSim::particlesToGrid)
 __global__ void particlesToGridKernel(DeviceGrid g, Params P, const gpu::Particle* particles,
-                                      int count) {
+                                      int count, unsigned long long* maxSpeedBits) {
   const int k = blockIdx.x * blockDim.x + threadIdx.x;
+  if (k == 0) *maxSpeedBits = 0;  // reset for this step's G2P (stream order: P2G runs first)
   if (k >= count) return;
   const gpu::Particle p = particles[k];
   const ParticleStencil s = stencilFor(g, p);
@@ -191,10 +193,13 @@ __global__ void prolongKernel(DeviceGrid g, int l) {
 }
 
 // One thread per particle; gathers from the grid, no atomics. (WaterSim::gridToParticles)
+// Also reduces the max particle speed |v| (non-negative doubles order like their bit
+// patterns, so atomicMax on the bits is an exact max) for the next step's dt.
 __global__ void gridToParticlesKernel(DeviceGrid g, Params P, gpu::Particle* particles,
-                                      int count, real dt) {
+                                      int count, real dt, unsigned long long* maxSpeedBits) {
   const int k = blockIdx.x * blockDim.x + threadIdx.x;
-  if (k >= count) return;
+  real speed = 0;
+  if (k < count) {
   gpu::Particle p = particles[k];
   const ParticleStencil s = stencilFor(g, p);
   Vec2 vPic, dv;
@@ -217,6 +222,12 @@ __global__ void gridToParticlesKernel(DeviceGrid g, Params P, gpu::Particle* par
   p.x.x = fmin(fmax(p.x.x, margin), 1 - margin);
   p.x.y = fmin(fmax(p.x.y, margin), 1 - margin);
   particles[k] = p;
+  speed = hypot(p.v.x, p.v.y);
+  }
+  for (int offset = 16; offset > 0; offset >>= 1)
+    speed = fmax(speed, __shfl_down_sync(0xffffffffu, speed, offset));
+  if ((threadIdx.x & 31) == 0)
+    atomicMax(maxSpeedBits, (unsigned long long)__double_as_longlong(speed));
 }
 
 // One thread per particle; a particle coarser than its leaf becomes 2x2 children tiling
@@ -387,7 +398,8 @@ GpuWaterSim::GpuWaterSim(const AdaptiveGrid& grid, const WaterParams& params, re
   // Each split turns one particle into four, once per level below the coarsest.
   capacity_ = std::max(1, count_ << (2 * (grid_.numLevels - 1)));
   check(cudaMalloc(&particles_, size_t(capacity_) * sizeof(gpu::Particle)));
-  check(cudaMalloc(&deviceCount_, sizeof(int)));
+  check(cudaMalloc(&deviceCount_, sizeof(DeviceScalars)));
+  maxSpeedBits_ = &reinterpret_cast<DeviceScalars*>(deviceCount_)->maxSpeedBits;
   check(cudaMalloc(&speeds_, size_t(capacity_) * sizeof(real)));
   check(cudaMalloc(&maxSpeed_, sizeof(real)));
 
@@ -477,13 +489,29 @@ std::array<double, GpuWaterSim::kNumPhases> GpuWaterSim::takeProfile() {
   return ms;
 }
 
-real GpuWaterSim::stableDt() {
+real GpuWaterSim::maxSpeedSlow() {
   real vmax = 0;
   if (count_ > 0) {
     speedsKernel<<<blocks(count_), kThreads>>>(particles_, count_, speeds_);
     checkLaunch();
     check(cub::DeviceReduce::Max(scratch_, scratchBytes_, speeds_, maxSpeed_, count_));
     check(cudaMemcpy(&vmax, maxSpeed_, sizeof(real), cudaMemcpyDeviceToHost));
+  }
+  return vmax;
+}
+
+real GpuWaterSim::stableDt() {
+  real vmax = 0;
+  if (fusedDt_ && vmaxValid_) {
+    vmax = vmaxCache_;
+    if (trace_) {  // exactness check against the separate reduction
+      const real slow = maxSpeedSlow();
+      if (slow != vmax)
+        std::fprintf(stderr, "VMAX MISMATCH step %d fused %.17g slow %.17g\n", steps_, double(vmax),
+                     double(slow));
+    }
+  } else if (count_ > 0) {
+    vmax = maxSpeedSlow();
   }
   const real c = std::sqrt(params_.bulkModulus * params_.gamma / params_.density);
   const real dx = grid_.dx(grid_.finestLeafLevel);
@@ -516,12 +544,16 @@ void GpuWaterSim::step(real dt) {
 
   timed(kSplit, [&] { splitParticles(); });
   if (trace_) std::fprintf(stderr, "split-done step %d count %d\n", steps_, count_);
-  if (++steps_ % kMergeInterval == 0) timed(kMerge, [&] { mergeParticles(); });
+  if (++steps_ % kMergeInterval == 0) {
+    timed(kMerge, [&] { mergeParticles(); });
+    vmaxValid_ = false;  // merging averages velocities, so the max can change
+  }
   if (sortInterval_ > 0 && steps_ % sortInterval_ == 0) timed(kSort, [&] { sortParticles(); });
 }
 
 void GpuWaterSim::particlesToGrid() {
-  particlesToGridKernel<<<blocks(count_), kThreads>>>(grid_, params_, particles_, count_);
+  particlesToGridKernel<<<blocks(count_), kThreads>>>(grid_, params_, particles_, count_,
+                                                        maxSpeedBits_);
   checkLaunch();
 }
 
@@ -553,19 +585,29 @@ void GpuWaterSim::prolongToGhosts() {
 }
 
 void GpuWaterSim::gridToParticles(real dt) {
-  gridToParticlesKernel<<<blocks(count_), kThreads>>>(grid_, params_, particles_, count_, dt);
+  gridToParticlesKernel<<<blocks(count_), kThreads>>>(grid_, params_, particles_, count_, dt,
+                                                        maxSpeedBits_);
   checkLaunch();
 }
 
 // Each pass splits every particle coarser than its leaf once; a particle can need up to
 // numLevels - 1 splits, so repeat until a pass splits nothing (the CPU re-examines
 // child 0 in place instead).
+void GpuWaterSim::fetchScalars() {
+  DeviceScalars s;
+  check(cudaMemcpy(&s, deviceCount_, sizeof(s), cudaMemcpyDeviceToHost));
+  count_ = s.count;
+  std::memcpy(&vmaxCache_, &s.maxSpeedBits, sizeof(vmaxCache_));
+  vmaxValid_ = true;  // G2P ran this step and split copies velocities, so the max is unchanged
+}
+
 void GpuWaterSim::splitParticles() {
+  if (grid_.numLevels <= 1) fetchScalars();
   for (int pass = 0; pass < grid_.numLevels - 1; pass++) {
     const int before = count_;
     splitKernel<<<blocks(count_), kThreads>>>(grid_, particles_, count_, deviceCount_, capacity_);
     checkLaunch();
-    check(cudaMemcpy(&count_, deviceCount_, sizeof(int), cudaMemcpyDeviceToHost));
+    fetchScalars();
     if (count_ > capacity_) throw std::runtime_error("Particle capacity exceeded in split");
     if (count_ == before) break;
   }
