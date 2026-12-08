@@ -1,7 +1,5 @@
 #pragma once
-// Device-usable mirrors of the CPU types in vec2.h and water_sim.h. Particle is
-// layout-compatible with the CPU Particle (checked in water_sim.cu), so particle
-// arrays copy between the two with a plain cudaMemcpy.
+// Device arithmetic types and particle SoA storage.
 #include <cuda_runtime.h>
 #include <stdexcept>
 #include "scene.h"
@@ -43,12 +41,39 @@ struct Mat2 {
 };
 HD inline Mat2 operator*(real s, const Mat2& m) { return m * s; }
 
+// Local particle value for the physics equations.
 struct Particle {
   Vec2 x, v;
   Mat2 C;              // velocity gradient
   real J = 1;          // volume ratio V / V0
   real mass = 0, vol0 = 0;
   int type = 0;        // size class: box side = dx(type) / 2
+};
+
+// Non-owning view of the twelve scalar particle arrays.
+struct ParticleSoA {
+  real *x = nullptr, *y = nullptr, *vx = nullptr, *vy = nullptr;
+  real *Cxx = nullptr, *Cxy = nullptr, *Cyx = nullptr, *Cyy = nullptr;
+  real *J = nullptr, *mass = nullptr, *vol0 = nullptr;
+  int* type = nullptr;
+
+  __device__ __forceinline__ Particle load(int i) const {
+    return {{x[i], y[i]}, {vx[i], vy[i]}, {Cxx[i], Cxy[i], Cyx[i], Cyy[i]},
+            J[i], mass[i], vol0[i], type[i]};
+  }
+
+  // G2P leaves mass, vol0 and type unchanged.
+  __device__ __forceinline__ void storeDynamic(int i, const Particle& p) const {
+    x[i] = p.x.x; y[i] = p.x.y;
+    vx[i] = p.v.x; vy[i] = p.v.y;
+    Cxx[i] = p.C.xx; Cxy[i] = p.C.xy; Cyx[i] = p.C.yx; Cyy[i] = p.C.yy;
+    J[i] = p.J;
+  }
+
+  __device__ __forceinline__ void store(int i, const Particle& p) const {
+    storeDynamic(i, p);
+    mass[i] = p.mass; vol0[i] = p.vol0; type[i] = p.type;
+  }
 };
 
 // Per-node data, as GridNode in adaptive_grid.h. m, mv, f are accumulated in P2G;

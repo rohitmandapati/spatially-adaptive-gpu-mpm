@@ -37,3 +37,11 @@ python3 make_apng.py frames_adaptive gpu_adaptive.png 60
 | `gpu_types.cuh` | device `Vec2`, `Mat2`, `Particle`, `Node`, `Params` |
 | `scene.h` | scene constants and obstacle; keep in sync with the CPU `main.cpp` |
 | `render.cpp` | same frame image as the CPU `render.cpp` |
+
+## Particle storage
+
+Particle fields use separate contiguous device arrays (`ParticleSoA`) for position,
+velocity, velocity gradient, volume, mass and size class. Kernels load local
+`Particle` values as needed; speed and sort-key kernels read only their fields.
+Upload and download transpose between these arrays and the CPU particle records.
+Grid nodes keep their original layout. Build and run commands are unchanged.

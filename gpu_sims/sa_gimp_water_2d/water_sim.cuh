@@ -34,6 +34,7 @@ class GpuWaterSim {
 
  private:
   template <class F> void timed(Phase phase, F&& f);
+  void releaseResources() noexcept;
   real stableDt();
   void particlesToGrid();
   void restrictToReal();
@@ -46,7 +47,7 @@ class GpuWaterSim {
 
   gpu::DeviceGrid grid_;
   gpu::Params params_;
-  gpu::Particle* particles_ = nullptr;  // capacity_ slots, first count_ in use
+  gpu::ParticleSoA particles_;  // capacity_ slots per field, first count_ in use
   int* deviceCount_ = nullptr;          // particle count on the GPU, for appends in split
   int count_ = 0, capacity_ = 0;
   int steps_ = 0;
@@ -62,8 +63,8 @@ class GpuWaterSim {
   size_t scratchBytes_ = 0;
 
   // Merge buffers, capacity_ entries each.
-  gpu::Particle* spare_ = nullptr;   // compaction target; swapped with particles_
-  gpu::Particle* merged_ = nullptr;  // merged particle at the sorted position of its group
+  gpu::ParticleSoA spare_;   // compaction target; swapped with particles_
+  gpu::ParticleSoA merged_;  // merged particle at the sorted position of its group
   unsigned long long *keys_ = nullptr, *sortedKeys_ = nullptr, *runKeys_ = nullptr;
   int *ids_ = nullptr, *sortedIds_ = nullptr, *runCounts_ = nullptr, *runOffsets_ = nullptr;
   unsigned char *keep_ = nullptr, *mergedFlag_ = nullptr;
