@@ -11,6 +11,7 @@ if(NOT CMAKE_CUDA_COMPILER)
         CACHE FILEPATH "NVIDIA CUDA compiler" FORCE)
 endif()
 enable_language(CUDA)
+include("${CMAKE_CURRENT_SOURCE_DIR}/kernel_options.cmake")
 
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
@@ -26,6 +27,7 @@ add_executable(sa_gimp_water
     render.cpp
     ${CPU_DIR}/adaptive_grid.cpp
     ${CPU_DIR}/water_sim.cpp)
+mpm_configure_kernels(sa_gimp_water)
 target_include_directories(sa_gimp_water PRIVATE ${CPU_DIR})
 set_target_properties(sa_gimp_water PROPERTIES
     CUDA_STANDARD 17 CUDA_STANDARD_REQUIRED ON

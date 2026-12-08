@@ -37,3 +37,11 @@ python3 make_apng.py frames_adaptive gpu_adaptive.png 60
 | `gpu_types.cuh` | device `Vec2`, `Mat2`, `Particle`, `Node`, `Params` |
 | `scene.h` | scene constants and obstacle; keep in sync with the CPU `main.cpp` |
 | `render.cpp` | same frame image as the CPU `render.cpp` |
+
+## SoA and transfer optimization
+
+Particles use separate scalar arrays, converted to host records at upload/download.
+P2G groups warp lanes with matching stencils and sums contributions before global atomics.
+G2P uses compact scalar stencil weights while preserving full support and FP64 arithmetic.
+The tested defaults are `MPM_COMPACT_G2P=ON` and `MPM_P2G_THREADS=128`.
+Use `--no-tiling` to select the original global-atomic P2G kernel.
