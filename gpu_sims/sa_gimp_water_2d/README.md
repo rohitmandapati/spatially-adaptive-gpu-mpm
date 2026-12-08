@@ -45,3 +45,21 @@ velocity, velocity gradient, volume, mass and size class. Kernels load local
 `Particle` values as needed; speed and sort-key kernels read only their fields.
 Upload and download transpose between these arrays and the CPU particle records.
 Grid nodes keep their original layout. Build and run commands are unchanged.
+
+## Performance
+
+Measured on spark1 and spark2 (NVIDIA GB10), three trials of 40 frames.
+The first five frames are excluded. Times cover synchronized stepping; downloads and rendering are excluded.
+
+![Performance](benchmarks/performance.png)
+
+| Node | Base | Upstream (ms/frame) | This branch (ms/frame) | Speedup |
+|---|---:|---:|---:|---:|
+| spark1 | 64 | 65.094 | 63.304 | 1.028× |
+| spark1 | 128 | 444.163 | 422.027 | 1.052× |
+| spark2 | 64 | 65.131 | 63.722 | 1.022× |
+| spark2 | 128 | 447.983 | 426.147 | 1.051× |
+
+Tested revision: `0603a34255c9`; upstream: `6298d71`. Error bars show the trial range.
+
+[Results and raw CSVs](benchmarks/) · regenerate with `python benchmarks/plot.py` (requires matplotlib).
