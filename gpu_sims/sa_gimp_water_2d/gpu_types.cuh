@@ -67,6 +67,7 @@ struct Params {
   Vec2 gravity;
   real flipRatio, cfl;
   real wall;
+  real massCutoff = 0;  // GPU-only option: nodes with m <= massCutoff are treated as empty
 };
 
 }  // namespace gpu

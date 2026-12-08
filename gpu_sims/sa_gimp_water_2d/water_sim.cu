@@ -152,7 +152,7 @@ __global__ void updateGridKernel(DeviceGrid g, Params P, const real* dtDevice) {
   if (n >= g.nodeCount()) return;
   if (g.kinds[n] != gpu::Real) return;
   Node& node = g.nodes[n];
-  if (node.m <= 0) return;
+  if (node.m <= P.massCutoff) return;  // massCutoff is 0 unless --mass-cutoff (CPU: m <= 0)
 
   int l = 0;
   while (n >= g.offset[l + 1]) l++;

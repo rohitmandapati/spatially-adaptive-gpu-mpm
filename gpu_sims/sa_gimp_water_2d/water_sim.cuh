@@ -31,6 +31,13 @@ class GpuWaterSim {
   // Sums and clears the phase times (ms) recorded since the last call; syncs the device.
   std::array<double, kNumPhases> takeProfile();
   void enableTrace(bool on) { trace_ = on; }  // per-step dt / vmax / count on stderr
+  // GPU-only stabilizer (not in the CPU code): grid nodes lighter than `relative` times a
+  // finest particle's mass are treated as empty, so v = mv/m and f/m are never taken on
+  // near-empty nodes. 0 (default) keeps the CPU's m <= 0 test. Set before the first step.
+  void setMassCutoff(real relative) {
+    const real side = 0.5 * grid_.dx(grid_.finestLevel());
+    params_.massCutoff = relative * params_.density * side * side;
+  }
   void setGraph(bool on) { useGraph_ = on; }  // replay restrict/update/prolong as one CUDA graph
   void setFusedDt(bool on) { fusedDt_ = on; }  // max speed from G2P, one host sync per step
   void setSortInterval(int steps) { sortInterval_ = steps; }  // 0 disables the spatial sort

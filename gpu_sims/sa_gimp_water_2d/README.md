@@ -30,6 +30,7 @@ python3 make_apng.py frames_adaptive gpu_adaptive.png 60
 | `--profile` | add per-phase GPU ms columns to the csv (CUDA events, ~15% overhead) |
 | `--no-fused-dt` | compute the max speed in a separate pass each step (old path) |
 | `--no-graph` | launch restrict/update/prolong separately instead of as one CUDA graph |
+| `--mass-cutoff R` | GPU only: treat grid nodes lighter than R x a finest particle's mass as empty (not in the CPU code; see below) |
 | `--trace` | per-step `dt` / max speed on stderr; print grid nodes with \|v\| > 5000 |
 | `--base-res N` | coarsest cells per side (default 64); each doubling gives ~4x the particles |
 
@@ -61,13 +62,22 @@ whether it triggers, vary from run to run.
   ~365, then it hangs in frame 56). So it is a limitation of this SA-GIMP implementation,
   not of the GPU port; the GPU hits it a few frames earlier because parallel atomics sum
   in a different order.
-- The usual MPM fix is a small-mass cutoff (treat nodes below it as empty). Not applied,
-  to keep the GPU a faithful port of the CPU code. Found with `--trace`.
+- The usual MPM fix is a small-mass cutoff (treat nodes below it as empty). The CPU code
+  is left as is. The GPU has it as an option, `--mass-cutoff R` (off by default), and it
+  does **not** reliably fix the blow-up: at res 128 with R = 1e-6 or 1e-3, runs with the
+  sort off still stalled around frame 55 in 3 of 5 runs; runs with the sort on finished,
+  but with the sort the run is reproducible, so those passes are effectively one sample.
+  At res 256 it blows up around frame 12 with either R, and `--trace` shows nodes with
+  real mass getting forces ~1e9 times that mass, so there is a second failure mode there.
+  Found with `--trace`.
 
 **Morton/level sort is ~4.4% slower at the default scene** (~26k particles at the peak):
 11.7 s vs 11.1 s over 300 frames. At this size the particle data (~2.3 MB) fits in the
 V100's 6 MB L2 and the step is dominated by fixed per-step costs, so there is little for
-the sort to win back. Larger counts could not be tested because of the blow-up above.
+the sort to win back. At res 128 (~100k particles, with `--mass-cutoff`) it is ~1.3%
+slower per step: 0.649 vs 0.641 ms over frames 0-54, consistent over 10 runs
+(`plotting/sa_gimp_scaling/sort_res128.csv`). Frames 0-54 are compared because some
+sort-off runs stalled after that.
 
 **Per-step overhead dominates at the default scene.** From `--profile` over 300 frames:
 P2G 19%, G2P 17%, grid passes (clear, restrict, update, prolong) ~33%, `stable_dt` 10%,
