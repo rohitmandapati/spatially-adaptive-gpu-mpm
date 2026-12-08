@@ -30,6 +30,7 @@ class GpuWaterSim {
   void enableProfile(bool on) { profile_ = on; }
   // Sums and clears the phase times (ms) recorded since the last call; syncs the device.
   std::array<double, kNumPhases> takeProfile();
+  void setTiling(bool on) { tiling_ = on; }
   void setSortInterval(int steps) { sortInterval_ = steps; }  // 0 disables the spatial sort
 
  private:
@@ -55,6 +56,8 @@ class GpuWaterSim {
   std::vector<PhaseEvents> events_;  // grown on demand and reused; first usedEvents_ are live
   size_t usedEvents_ = 0;
   int sortInterval_ = 10;  // steps between spatial sorts of the particle array
+
+  bool tiling_ = true;
 
   real* speeds_ = nullptr;  // per-particle |v|, reduced in stableDt
   real* maxSpeed_ = nullptr;

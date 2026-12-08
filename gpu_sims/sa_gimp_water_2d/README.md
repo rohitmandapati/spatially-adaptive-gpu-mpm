@@ -37,3 +37,10 @@ python3 make_apng.py frames_adaptive gpu_adaptive.png 60
 | `gpu_types.cuh` | device `Vec2`, `Mat2`, `Particle`, `Node`, `Params` |
 | `scene.h` | scene constants and obstacle; keep in sync with the CPU `main.cpp` |
 | `render.cpp` | same frame image as the CPU `render.cpp` |
+
+## Warp P2G
+
+The default P2G path groups warp lanes by adaptive-level stencil origin and
+sizes, sums FP64 contributions in registers, and lets one peer update each
+node with global atomic adds. Sparse groups and partial warps use explicit
+lane masks. Use `--no-tiling` to run the original global-atomic P2G kernel.

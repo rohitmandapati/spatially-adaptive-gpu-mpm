@@ -101,6 +101,138 @@ __global__ void particlesToGridKernel(DeviceGrid g, Params P, const gpu::Particl
     }
 }
 
+struct WarpPeers {
+  unsigned int mask, rank, size;
+  int p1, p2, p4, p8, p16;
+  __device__ int source(unsigned int delta) const {
+    return delta == 1 ? p1 : delta == 2 ? p2 : delta == 4 ? p4 : delta == 8 ? p8 : p16;
+  }
+};
+
+__device__ int physicalPeer(unsigned int mask, unsigned int rank, unsigned int size,
+                            int lane, bool contiguous, unsigned int delta) {
+  // Missing partners read self; __fns maps sparse peer ranks to physical lanes.
+  if (rank + delta >= size) return lane;
+  return contiguous ? lane + int(delta) : int(__fns(mask, 0, rank + delta + 1));
+}
+
+__device__ WarpPeers makeWarpPeers(unsigned long long key) {
+  const unsigned int active = __activemask();
+  const unsigned int mask = __match_any_sync(active, key);
+  const int lane = threadIdx.x & 31;
+  const unsigned int size = __popc(mask);
+  const unsigned int rank = __popc(mask & ((1u << lane) - 1));
+  const unsigned int shifted = mask >> (__ffs(mask) - 1);
+  const bool contiguous = (shifted & (shifted + 1u)) == 0;
+  return {mask, rank, size,
+          physicalPeer(mask, rank, size, lane, contiguous, 1),
+          physicalPeer(mask, rank, size, lane, contiguous, 2),
+          physicalPeer(mask, rank, size, lane, contiguous, 4),
+          physicalPeer(mask, rank, size, lane, contiguous, 8),
+          physicalPeer(mask, rank, size, lane, contiguous, 16)};
+}
+
+__device__ void warpAccumulate(const WarpPeers& peers,
+                               Node* grid, int nodeIndex, real mass,
+                               Vec2 momentum, Vec2 force) {
+  const unsigned int rank = peers.rank, size = peers.size;
+  // Every peer executes every shuffle, even when its partner is absent.
+  for (unsigned int delta = 1; delta < size; delta <<= 1) {
+    const bool hasPartner = rank + delta < size;
+    const int source = peers.source(delta);
+    const real m = __shfl_sync(peers.mask, mass, source);
+    const Vec2 mv(__shfl_sync(peers.mask, momentum.x, source), __shfl_sync(peers.mask, momentum.y, source));
+    const Vec2 f(__shfl_sync(peers.mask, force.x, source), __shfl_sync(peers.mask, force.y, source));
+    if (hasPartner && (rank & (2 * delta - 1)) == 0) {
+      mass += m;
+      momentum += mv;
+      force += f;
+    }
+  }
+  if (rank == 0) {
+    Node& n = grid[nodeIndex];
+    atomicAdd(&n.m, mass);
+    atomicAddVec(&n.mv, momentum);
+    atomicAddVec(&n.f, force);
+  }
+}
+
+struct CompactStencil {
+  int level, ix, iy, nx, ny;
+  real L, dx;
+};
+
+__device__ CompactStencil compactStencilFor(const DeviceGrid& g, const gpu::Particle& p) {
+  const real L = boxSize(g, p);
+  const Vec2 half(0.5 * L, 0.5 * L);
+  const int level = g.finestLeafLevelIn(p.x - half, p.x + half);
+  const real dx = g.dx(level);
+  const int ix = int(floor((p.x.x - half.x) / dx));
+  const int iy = int(floor((p.x.y - half.y) / dx));
+  const int nx = min(int(ceil((p.x.x + half.x) / dx)) - ix + 1, Stencil1D::kMax);
+  const int ny = min(int(ceil((p.x.y + half.y) / dx)) - iy + 1, Stencil1D::kMax);
+  return {level, ix, iy, nx, ny, L, dx};
+}
+
+struct WeightPair { real w, dw; };
+
+__device__ __forceinline__ WeightPair scalarGimpWeight(real c, real L, real dx, int node) {
+  const real a = c - 0.5 * L, b = c + 0.5 * L;
+  const real xi = node * dx;
+  const real ta = (a - xi) / dx, tb = (b - xi) / dx;
+  return {dx / L * (gpu::hatIntegral(tb) - gpu::hatIntegral(ta)),
+          (gpu::hat(tb) - gpu::hat(ta)) / L};
+}
+
+__global__ void warpParticlesToGridKernel(DeviceGrid g, Params P,
+                                          const gpu::Particle* particles, int count) {
+  const int k = blockIdx.x * blockDim.x + threadIdx.x;
+  if (k >= count) return;
+  const gpu::Particle p = particles[k];
+  const CompactStencil s = compactStencilFor(g, p);
+  static_assert(Stencil1D::kMax < 16, "stencil dimensions must fit the peer key");
+  // Origin includes the level; dimensions keep each peer group's loops identical.
+  const unsigned long long key =
+      (static_cast<unsigned long long>(g.index(s.level, s.ix, s.iy)) << 8) |
+      (static_cast<unsigned long long>(s.nx) << 4) | static_cast<unsigned int>(s.ny);
+  const WarpPeers peers = makeWarpPeers(key);
+  const Mat2 stress = Mat2::identity(-pressure(P, p.J)) + P.viscosity * (p.C + p.C.transpose());
+  const Mat2 volStress = (p.vol0 * p.J) * stress;
+  if (s.nx > 3 || s.ny > 3) {
+    for (int b = 0; b < s.ny; ++b) {
+      const WeightPair wy = scalarGimpWeight(p.x.y, s.L, s.dx, s.iy + b);
+      for (int a = 0; a < s.nx; ++a) {
+        const WeightPair wx = scalarGimpWeight(p.x.x, s.L, s.dx, s.ix + a);
+        const real w = wx.w * wy.w;
+        const Vec2 grad(wx.dw * wy.w, wx.w * wy.dw);
+        warpAccumulate(peers, g.nodes, g.index(s.level, s.ix + a, s.iy + b),
+                       w * p.mass, (w * p.mass) * p.v, (volStress * grad) * -1.0);
+      }
+    }
+    return;
+  }
+  const WeightPair x0 = scalarGimpWeight(p.x.x, s.L, s.dx, s.ix);
+  const WeightPair x1 = scalarGimpWeight(p.x.x, s.L, s.dx, s.ix + 1);
+  const WeightPair x2 = scalarGimpWeight(p.x.x, s.L, s.dx, s.ix + 2);
+  const WeightPair y0 = scalarGimpWeight(p.x.y, s.L, s.dx, s.iy);
+  const WeightPair y1 = scalarGimpWeight(p.x.y, s.L, s.dx, s.iy + 1);
+  const WeightPair y2 = scalarGimpWeight(p.x.y, s.L, s.dx, s.iy + 2);
+#pragma unroll
+  for (int b = 0; b < 3; ++b) {
+    if (b >= s.ny) continue;
+    const WeightPair wy = b == 0 ? y0 : (b == 1 ? y1 : y2);
+#pragma unroll
+    for (int a = 0; a < 3; ++a) {
+      if (a >= s.nx) continue;
+      const WeightPair wx = a == 0 ? x0 : (a == 1 ? x1 : x2);
+      const real w = wx.w * wy.w;
+      const Vec2 grad(wx.dw * wy.w, wx.w * wy.dw);
+      warpAccumulate(peers, g.nodes, g.index(s.level, s.ix + a, s.iy + b),
+                     w * p.mass, (w * p.mass) * p.v, (volStress * grad) * -1.0);
+    }
+  }
+}
+
 // One thread per node of level l (l > 0); ghosts push m, mv, f to level l-1 with atomicAdd.
 // (AdaptiveGrid::restrictToReal)
 __global__ void restrictKernel(DeviceGrid g, int l) {
@@ -498,7 +630,11 @@ void GpuWaterSim::step(real dt) {
 }
 
 void GpuWaterSim::particlesToGrid() {
-  particlesToGridKernel<<<blocks(count_), kThreads>>>(grid_, params_, particles_, count_);
+  if (count_ == 0) return;
+  if (tiling_)
+    warpParticlesToGridKernel<<<blocks(count_), kThreads>>>(grid_, params_, particles_, count_);
+  else
+    particlesToGridKernel<<<blocks(count_), kThreads>>>(grid_, params_, particles_, count_);
   checkLaunch();
 }
 
