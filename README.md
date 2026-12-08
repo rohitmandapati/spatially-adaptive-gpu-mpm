@@ -29,3 +29,9 @@ cd cpu_sims/sa_gimp_water_2d && make && ./gimp_water -n 300 --mode adaptive && p
 ```
 
 Use `--mode coarse` / `--mode fine` (writing `benchmark_coarse.csv` / `benchmark_fine.csv`) to compare against the uniform grids.
+
+## GPU benchmark results
+
+![Performance](gpu_sims/sa_gimp_water_2d/benchmarks/performance.png)
+
+[Measurements, method, and raw data](gpu_sims/sa_gimp_water_2d/README.md#performance).

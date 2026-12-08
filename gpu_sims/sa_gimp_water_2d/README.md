@@ -44,3 +44,21 @@ The default P2G path groups warp lanes by adaptive-level stencil origin and
 sizes, sums FP64 contributions in registers, and lets one peer update each
 node with global atomic adds. Sparse groups and partial warps use explicit
 lane masks. Use `--no-tiling` to run the original global-atomic P2G kernel.
+
+## Performance
+
+Measured on spark1 and spark2 (NVIDIA GB10), three trials of 40 frames.
+The first five frames are excluded. Times cover synchronized stepping; downloads and rendering are excluded.
+
+![Performance](benchmarks/performance.png)
+
+| Node | Base | Upstream (ms/frame) | This branch (ms/frame) | Speedup |
+|---|---:|---:|---:|---:|
+| spark1 | 64 | 65.094 | 62.915 | 1.035× |
+| spark1 | 128 | 444.163 | 420.402 | 1.057× |
+| spark2 | 64 | 65.131 | 62.946 | 1.035× |
+| spark2 | 128 | 447.983 | 422.308 | 1.061× |
+
+Tested revision: `d72b5c7b6321`; upstream: `6298d71`. Error bars show the trial range.
+
+[Results and raw CSVs](benchmarks/) · regenerate with `python benchmarks/plot.py` (requires matplotlib).
