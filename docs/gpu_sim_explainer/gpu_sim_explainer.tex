@@ -1,0 +1,536 @@
+\documentclass[11pt]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage{float}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,fit,calc,shapes.misc}
+\usepackage[colorlinks=true,linkcolor=blue!50!black,urlcolor=blue!50!black]{hyperref}
+
+\definecolor{codebg}{gray}{0.96}
+\lstset{
+  language=C++, basicstyle=\ttfamily\small, backgroundcolor=\color{codebg},
+  keywordstyle=\color{blue!60!black}\bfseries, commentstyle=\color{green!40!black}\itshape,
+  frame=single, rulecolor=\color{gray!40}, columns=fullflexible, breaklines=true,
+  morekeywords={__global__,__device__,real,cudaStream_t,cudaGraph_t,cudaGraphExec_t},
+  xleftmargin=4pt, xrightmargin=4pt
+}
+\newcommand{\code}[1]{\texttt{#1}}
+\newcommand{\file}[1]{\texttt{\small #1}}
+
+\title{How the GPU SA-GIMP Water Simulation Works\\[2pt]
+\large and a plan for CUDA graphs and streams}
+\author{\code{gpu\_sims/sa\_gimp\_water\_2d}, branch \code{graphs-streaming-optimizations}}
+\date{December 2026}
+
+\begin{document}
+\emergencystretch=2em
+\maketitle
+
+\begin{abstract}
+\noindent
+This note explains the CUDA port of the spatially adaptive GIMP (SA-GIMP) water
+simulation: the data layout on the device, each kernel of a substep, and where the host
+and the GPU wait on each other. It then argues that, at the problem size we run, the
+simulation is limited by kernel-launch and host-synchronization overhead rather than by
+arithmetic or memory bandwidth, and proposes removing that overhead with CUDA graphs and
+streams. The last section gives a phased implementation plan, with the per-stage timing
+added in the first commit of this branch as the yardstick.
+\end{abstract}
+
+\tableofcontents
+
+%==========================================================================================
+\section{What is simulated}
+
+The scene is a block of water, $[0.2,0.8]\times[0.6,0.9]$ in the unit square, that falls
+onto a thin shelf with slits at $y\in[0.43,0.45]$. The water is weakly compressible: each
+particle carries a volume ratio $J = V/V_0$ and a Tait-like pressure
+\begin{equation}
+  p(J) = \max\!\bigl(0,\; K\,(J^{-\gamma} - 1)\bigr), \qquad K = 50,\ \gamma = 4,
+\end{equation}
+plus a small viscous stress $\mu\,(C + C^{\mathsf T})$, where $C$ is the particle's
+velocity gradient. Time integration is explicit symplectic Euler with a FLIP/PIC blend
+($\alpha = 0.95$).
+
+The method is the material point method (MPM) with generalized interpolation (GIMP):
+each particle is a small box, not a point, and its weights on the grid are the hat
+functions integrated over the box. In one dimension, for a box of side $L$ centered at
+$c$ on a grid of spacing $\Delta x$,
+\begin{equation}
+  w_i = \frac{\Delta x}{L}\Bigl[\mathcal N\!\bigl(\tfrac{b - x_i}{\Delta x}\bigr)
+        - \mathcal N\!\bigl(\tfrac{a - x_i}{\Delta x}\bigr)\Bigr], \qquad
+  \frac{\partial w_i}{\partial x} = \frac{1}{L}\Bigl[N\!\bigl(\tfrac{b - x_i}{\Delta x}\bigr)
+        - N\!\bigl(\tfrac{a - x_i}{\Delta x}\bigr)\Bigr],
+\end{equation}
+where $a = c - L/2$, $b = c + L/2$, $N(t)=\max(0,1-|t|)$ and $\mathcal N$ is its
+antiderivative (\file{gimp.cuh}). The 2D weights are tensor products.
+
+\paragraph{Spatial adaptivity.}
+The grid is a quadtree over $[0,1]^2$ with base resolution $64$ and three levels, so the
+finest spacing is $1/256$. Only a band around the shelf is refined. Particles have a
+\emph{type} equal to a level: a type-$l$ particle is a box of side $\Delta x_l/2$. A
+particle that moves into a finer leaf is \emph{split} into four children; four particles
+finer than their leaf that share a cell are \emph{merged} into one. This keeps particle
+size matched to the local grid, which is what makes the scheme adaptive in both the grid
+and the particles.
+
+%==========================================================================================
+\section{Data on the GPU}
+
+\subsection{The grid: a stack of dense levels}
+
+The CPU \code{AdaptiveGrid} stores the quadtree as a stack of uniform grids, one per level;
+level $l$ has $(64\cdot 2^l + 1)^2$ nodes. The GPU mirror, \code{gpu::DeviceGrid}
+(\file{device\_grid.cuh}), keeps all levels in \emph{one} buffer with a per-level offset
+table, and is passed to every kernel by value:
+
+\begin{lstlisting}
+struct DeviceGrid {
+  int baseRes, numLevels, finestLeafLevel;
+  int offset[kMaxLevels + 1];   // first node of each level; offset[numLevels] = total
+  Node* nodes;                  // m, mv, f, v, vNew  (9 doubles = 72 bytes)
+  unsigned char* kinds;         // Unused | Real | Ghost, per node
+  unsigned char* leafLevel;     // leaf level of each finest cell (256 x 256)
+};
+\end{lstlisting}
+
+Every node has a \emph{kind}, fixed when the grid is built:
+\begin{description}[leftmargin=1.5em,itemsep=2pt]
+  \item[Real] a degree of freedom of the quadtree, owned by this level;
+  \item[Ghost] a node of level $l$ whose value is embedded in level $l-1$
+    (a T-junction, a point inside a coarser leaf, or an alias of a coarser real node);
+  \item[Unused] covered only by finer leaves; never touched.
+\end{description}
+The three levels hold $65^2 + 129^2 + 257^2 = 86{,}915$ nodes, about $6.3$\,MB of
+\code{Node} data. The grid structure never changes during a run: only the node values do.
+
+\subsection{Particles}
+
+Particles are an array of structures, \code{gpu::Particle}, layout-identical to the CPU
+\code{Particle} (checked with \code{static\_assert}) so that whole arrays move between host
+and device with one \code{cudaMemcpy}:
+position $x$, velocity $v$, velocity gradient $C$, volume ratio $J$, mass, rest volume
+$V_0$ and type, 96 bytes in all. The buffer is allocated at a fixed \emph{capacity},
+$n_0\cdot 4^{L-1}$ for $n_0$ initial particles and $L$ levels (every particle could split
+down to the finest level); the first \code{count\_} slots are live. The particle count
+lives on both sides: \code{count\_} on the host (used to size kernel launches) and
+\code{deviceCount\_} on the GPU (used by \code{atomicAdd} when splitting).
+
+The reference run starts with $n_0 = 2{,}888$ particles, so the capacity is $46{,}208$.
+
+%==========================================================================================
+\section{One substep}
+
+\code{GpuWaterSim::advance(frameDt)} takes substeps until it has covered one frame
+($1/60$\,s). Each substep is \code{stableDt()} followed by \code{step(dt)}, which runs the
+stages below in order on the default stream. Every stage is one or more kernels, written to
+match a loop of the CPU sim one-for-one, so that the two can be compared step by step
+(\code{--compare}).
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[
+  node distance=4mm and 2.5mm,
+  st/.style={rounded corners=2pt, draw, minimum height=9mm, minimum width=19mm,
+             inner sep=2pt, align=center, font=\footnotesize},
+  dev/.style={st, fill=blue!8},
+  sync/.style={st, fill=orange!20},
+  opt/.style={st, fill=gray!12, dashed},
+  ar/.style={-{Stealth[length=2mm]}, thick}]
+  \node[sync] (dt)   {stable\_dt\\\scriptsize reduce + D2H};
+  \node[dev, right=of dt] (clr)  {clear\_grid\\\scriptsize memset};
+  \node[dev, right=of clr] (p2g)  {p2g\\\scriptsize scatter};
+  \node[dev, right=of p2g] (res)  {restrict\\\scriptsize $L{-}1$ launches};
+  \node[dev, right=of res] (upd)  {update\_grid};
+  \node[dev, below=8mm of upd] (pro)  {prolong\\\scriptsize $L{-}1$ launches};
+  \node[dev, left=of pro] (g2p)  {g2p\\\scriptsize gather};
+  \node[sync, left=of g2p] (spl)  {split\\\scriptsize passes + D2H};
+  \node[opt, left=of spl] (mrg)  {merge\\\scriptsize every 20th\\[-2pt]\scriptsize sort, 3 copies};
+  \draw[ar] (dt) -- (clr); \draw[ar] (clr) -- (p2g); \draw[ar] (p2g) -- (res);
+  \draw[ar] (res) -- (upd); \draw[ar] (upd) -- (pro); \draw[ar] (pro) -- (g2p);
+  \draw[ar] (g2p) -- (spl); \draw[ar] (spl) -- (mrg);
+  \draw[ar, dashed] (mrg.west) -| node[pos=0.75, left, font=\scriptsize]{next step} ($(dt.west)+(-5mm,0)$) -- (dt.west);
+\end{tikzpicture}
+\caption{The stages of a substep, as named by the stage timer. Orange stages copy a value
+back to the host and wait for it; the host cannot issue the next stage until they finish.}
+\label{fig:pipeline}
+\end{figure}
+
+\subsection{\code{stable\_dt}: the time step}
+\code{speedsKernel} writes $|v_p|$ for every particle, CUB's \code{DeviceReduce::Max}
+reduces them, and a \code{cudaMemcpy} brings $v_{\max}$ to the host, which computes
+\begin{equation}
+  \Delta t = \min\!\left(\frac{\mathrm{CFL}\,\Delta x_{\text{fine}}}{c + v_{\max}},\;
+  \frac{\rho\,\Delta x_{\text{fine}}^2}{4\mu}\right),\qquad c = \sqrt{K\gamma/\rho}\approx 14.1 .
+\end{equation}
+With $\Delta x_{\text{fine}} = 1/256$ and CFL $=0.4$ this gives $\Delta t\approx 1.1\times
+10^{-4}$\,s, so a frame takes about \textbf{150 substeps}. The copy is synchronous: the host
+waits for every earlier kernel to finish.
+
+\subsection{\code{clear\_grid}}
+One \code{cudaMemset} zeroes all $86{,}915$ nodes (6.3\,MB) before the scatter.
+
+\subsection{\code{p2g}: particles to grid}
+One thread per particle. Each particle finds the finest leaf level touching its box
+(\code{finestLeafLevelIn}: the maximum of the $256^2$ leaf-level map over the cells under the box), builds its 1D GIMP
+stencils on that level, and scatters mass $w\,m_p$, momentum $w\,m_p v_p$ and force
+$-V_0 J\,\sigma\,\nabla w$ to the nodes with double-precision \code{atomicAdd}. Transfers always
+happen on one uniform level; coarser regions under the box are reached through ghost
+nodes in the next two stages.
+
+\subsection{\code{restrict}: ghosts to real nodes}
+One launch per level, finest to coarsest ($l = 2, 1$). One thread per node of level $l$;
+each ghost with mass pushes $m$, $mv$, $f$ to its one, two or four parents on level
+$l-1$ with bilinear weights and \code{atomicAdd}. Finest-to-coarsest order lets data that
+landed on a ghost of a ghost travel all the way down.
+
+\subsection{\code{update\_grid}}
+One thread per node of all levels; real nodes with mass only. It forms
+$v = mv/m$, $v^{\text{new}} = v + \Delta t\,(f/m + g)$, and applies the boundary
+conditions: sticky on the shelf, slip on the tank walls.
+
+\subsection{\code{prolong}: real nodes to ghosts}
+One launch per level, coarsest to finest. Each ghost interpolates $v$ and
+$v^{\text{new}}$ from its parents, so that every node a particle can touch has a velocity.
+
+\subsection{\code{g2p}: grid to particles}
+One thread per particle, gathering over the same stencil as P2G (no atomics):
+the PIC velocity $\sum w\,v^{\text{new}}$, the FLIP increment $\sum w\,(v^{\text{new}}-v)$
+and the velocity gradient $\sum v^{\text{new}}\otimes\nabla w$. It then updates
+$v_p$ (FLIP/PIC blend), $x_p$, $J_p \mathrel{*}= \det(I + \Delta t\,\nabla v)$ and $C_p$,
+and clamps $x_p$ inside the tank.
+
+\subsection{\code{split}}
+One thread per particle. A particle whose type is coarser than the leaf it sits in becomes
+four children of the next type tiling its box: child 0 overwrites the parent's slot, the
+other three are appended at \code{atomicAdd(deviceCount, 3)}. A particle may need up to
+$L-1$ splits, so the host repeats the kernel, copying \code{deviceCount} back after every
+pass and stopping when a pass adds nothing. In a typical step one pass runs and adds
+nothing, which still costs one launch and one synchronous copy.
+
+\subsection{\code{merge} (every 20th step)}
+Particles finer than their leaf are grouped four at a time by cell and replaced by one
+coarser particle that conserves mass, momentum, $C$-weighted mass and current volume.
+On the GPU this is a small sort-based pipeline:
+\begin{enumerate}[itemsep=1pt]
+  \item \code{mergeKeysKernel}: key $=$ (type, cell $i$, cell $j$) packed into 64 bits, or a
+    ``no merge'' sentinel;
+  \item CUB radix sort of (key, index) pairs; stable, so groups keep index order as on
+    the CPU;
+  \item CUB run-length encode of the sorted keys and an exclusive scan of the run lengths
+    (run offsets);
+  \item \code{mergeRunsKernel}: one thread per run merges its members four at a time and
+    marks them dropped;
+  \item two CUB \code{DeviceSelect::Flagged} calls compact survivors, then merged
+    particles, into the spare buffer; each count is copied to the host, and the new count
+    is copied back to \code{deviceCount}; the particle and spare pointers swap.
+\end{enumerate}
+That is about a dozen kernels plus three synchronous copies, once per 20 steps.
+
+%==========================================================================================
+\section{Where the time goes}
+
+\subsection{The launch and synchronization budget}
+
+Table~\ref{tab:budget} counts the GPU operations issued by one ordinary substep (no merge).
+
+\begin{table}[h]
+\centering
+\begin{tabular}{lccc}
+\toprule
+stage & GPU ops & host waits & threads launched \\
+\midrule
+stable\_dt    & 2--3 (kernel, CUB reduce, copy) & 1 & $n$ \\
+clear\_grid   & 1 (memset)                  & 0 & -- \\
+p2g           & 1                           & 0 & $n$ \\
+restrict      & $L-1 = 2$                   & 0 & $129^2 + 257^2$ \\
+update\_grid  & 1                           & 0 & $86{,}915$ \\
+prolong       & $L-1 = 2$                   & 0 & $129^2 + 257^2$ \\
+g2p           & 1                           & 0 & $n$ \\
+split         & 2 per pass (kernel, copy), usually 1 pass & $\ge 1$ & $n$ \\
+\midrule
+total         & $\approx 12$                & $\ge 2$ & \\
+\bottomrule
+\end{tabular}
+\caption{Work issued by one substep without a merge, $n\approx 2{,}900$ particles,
+$L = 3$ levels.}
+\label{tab:budget}
+\end{table}
+
+The benchmark in \file{plotting/sa\_gimp\_benchmark.csv} (V100, adaptive mode) gives
+about $25$\,ms per frame for about $152$ substeps: \textbf{roughly $165\,\mu$s per
+substep}. With $n\approx 2{,}900$ particles the particle kernels launch $12$ blocks of
+$256$ threads on an $80$-SM GPU; the grid kernels launch at most a few hundred blocks.
+Each kernel is therefore a few microseconds of work at most, comparable to the cost of
+launching it ($\sim$3--5\,$\mu$s from the host), and each synchronous copy adds a full
+host$\leftrightarrow$device round trip ($\sim$10--20\,$\mu$s) during which the GPU is idle,
+because the host cannot issue the next stage until the copy returns. Our working
+hypothesis is that most of the 165\,$\mu$s is launch latency and idle time, not kernel
+execution. The CPU reference takes $\sim$335\,ms per frame, so the GPU is already $\sim$13$\times$
+faster, but far from what the hardware can do.
+
+\subsection{Measuring it: the stage timer}
+
+The first commit on this branch adds \file{stage\_timer.cuh} and a \code{--timing} flag.
+Every stage in Figure~\ref{fig:pipeline}, and the host-side \code{download} and
+\code{render}, is measured two ways:
+\begin{itemize}[itemsep=1pt]
+  \item \textbf{gpu ms}: the span on the GPU timeline between CUDA events recorded before
+    and after the stage. Events are only read back once per frame, so the timer adds no
+    synchronization inside a step.
+  \item \textbf{host ms}: wall time the host spends inside the stage's call. For an
+    asynchronous stage this is the launch cost; for a stage that copies a value back it
+    includes the wait.
+\end{itemize}
+At the end of a run it prints a table of calls, totals and per-call averages per stage, and
+two summary rows: \textbf{gpu busy}, the sum of all stage spans, and \textbf{gpu idle},
+frame wall time minus gpu busy, which is time the GPU spent waiting on the host.
+\code{--timing-csv FILE} writes the same numbers per frame. Frame~0 (event-pool creation,
+one-time CUDA and CUB setup) is left out of the summary.
+
+\begin{lstlisting}[language=bash]
+./build/sa_gimp_water -n 60 --no-render --timing-csv timing.csv
+\end{lstlisting}
+
+Two caveats. A stage's span includes gaps between its own kernels while the host launches
+them (e.g.\ between the two restrict launches), so kernel-only times should be read from
+\code{nsys}. And the timer records 16 events per step (32 on merge steps), which adds a few
+microseconds of host work per step; compare wall times with and without \code{--timing}.
+
+The proposal below is justified if the timer shows (i) gpu idle as a large share of wall
+time and (ii) host ms per launch comparable to gpu ms per stage. If instead a kernel
+dominates (for instance p2g atomics at larger particle counts), kernel work should come
+first.
+
+%==========================================================================================
+\section{Proposal: CUDA graphs and streams}
+
+\subsection{Idea}
+
+A \textbf{CUDA graph} records a sequence of kernels, copies and memsets once, and then
+launches the whole sequence with one call; the driver submits the pre-built work
+without per-kernel host overhead and without returning to the host between nodes.
+\textbf{Conditional nodes} (CUDA 12.4 and later) let a graph contain an \code{if} or a
+\code{while} whose condition is set by a kernel, so a data-dependent loop can stay on the
+device. \textbf{Streams} let independent work (copies, rendering on the host, other
+simulations) overlap the simulation instead of following it.
+
+The goal is to go from $\sim$12 launches and $\ge 2$ host waits per substep to
+\emph{one graph launch per frame} and \emph{no} host waits inside a frame, and then to
+hide the per-frame output behind the next frame's simulation.
+
+\subsection{What prevents capture today}
+
+A graph is a fixed sequence of operations with fixed arguments. The current step breaks
+that in five places, all of them host reads of device values:
+
+\begin{enumerate}[itemsep=3pt]
+  \item \textbf{$\Delta t$ is computed on the host} from $v_{\max}$, and passed by value to
+    \code{update\_grid} and \code{g2p}. The host also uses it to decide when the frame
+    is over.
+  \item \textbf{Launch sizes depend on \code{count\_}}, which changes in split and merge.
+  \item \textbf{Split is a host-driven loop}: the number of passes depends on
+    \code{deviceCount} after each pass, and the capacity check throws from the host.
+  \item \textbf{Merge sizes its CUB calls with \code{n = count\_}} and computes the new
+    count on the host from two copied-back values.
+  \item \textbf{Merge swaps buffer pointers} (\code{particles\_} and \code{spare\_}). A
+    captured graph bakes in pointer arguments, so after a swap it would read the wrong
+    buffer.
+\end{enumerate}
+
+\subsection{Design}
+
+\paragraph{1. Device-resident step state.}
+Introduce a small device struct, updated only by kernels:
+\begin{lstlisting}
+struct StepState {
+  real dt;          // this substep's dt
+  real t;           // time covered in the current frame
+  real frameDt;     // 1/60
+  int  count;       // live particles (replaces count_ on the hot path)
+  int  passCount;   // count snapshot at the start of a split pass
+  int  steps;       // global step counter (merge every 20th)
+  int  overflow;    // set if a split would exceed capacity
+};
+\end{lstlisting}
+A one-thread \code{computeDtKernel} reads $v_{\max}$ from the CUB result, writes
+$\Delta t = \min(\text{stable}, \text{frameDt} - t)$ and advances $t$. Kernels take
+\code{const StepState*} and read $\Delta t$ and the count from it. Better still,
+the max-speed reduction can be fused into \code{g2p}: each block reduces $|v_p|$ in shared
+memory and does one \code{atomicMax} on the bit pattern of a non-negative double. That removes
+two launches per step and makes $\Delta t$ for the next step available as soon as g2p ends.
+
+\paragraph{2. Fixed launch shapes.}
+Particle kernels are launched over \code{capacity} (181 blocks rather than 12) and return
+early for $k \ge$ \code{state->count}; or, better, a fixed grid-stride loop sized for the
+GPU. Idle threads cost far less than a host round trip.
+
+\paragraph{3. Split without the host.}
+Always run $L-1$ passes. Before each pass a one-thread kernel copies \code{count} to
+\code{passCount}; the split kernel iterates over \code{passCount} so that children appended
+during the pass are not split twice in the same pass. A pass with nothing to split is a
+single cheap kernel. Overflow sets \code{state->overflow}, which the host checks once per
+frame.
+
+\paragraph{4. Merge without the host.}
+Run the key, sort, encode, scan and select over \code{capacity} entries, with keys for
+$k \ge$ \code{count} set to the no-merge sentinel and \code{keep} flags to 0; dead slots sort
+to the end and are dropped by the select. The selects write their counts to device
+memory, and a one-thread kernel sets \code{count = kept + added}. (Sorting 46k keys rather
+than 3k is a few extra microseconds once every 20 steps.) Replace the pointer swap with a
+device-to-device copy of the compacted particles back into \code{particles\_}, or capture
+two graph variants and alternate them, so that captured pointers stay valid.
+
+\paragraph{5. A whole frame in one graph.}
+Put all work on one explicitly created stream \code{stream\_} (CUB calls take a stream
+argument), then capture:
+\begin{lstlisting}
+cudaGraph_t frame;                      // built once, after the first frame
+// while (state.t < frameDt) {          -- conditional WHILE node
+//   clear_grid; p2g; restrict(2,1); update_grid; prolong(1,2); g2p (+ vmax);
+//   split x (L-1); computeDt;
+//   if (state.steps % 20 == 0) merge;  -- conditional IF node
+//   setConditions;                     -- kernel sets both handles
+// }
+cudaGraphExec_t exec;  cudaGraphInstantiate(&exec, frame, 0);
+for (int f = 0; f < frames; f++) {
+  resetFrameKernel<<<1,1,0,stream_>>>(state);  // t = 0, first dt
+  cudaGraphLaunch(exec, stream_);              // ~150 substeps, no host involvement
+}
+\end{lstlisting}
+The loop body is captured with \code{cudaStreamBeginCaptureToGraph} into the body graph
+of a \code{cudaGraphCondTypeWhile} node. A last kernel in the body sets the loop condition:
+\begin{lstlisting}
+cudaGraphSetConditional(handle, state->t < state->frameDt);
+\end{lstlisting}
+
+\emph{Fallback without conditional nodes} (older toolkit or driver on the cluster):
+capture a batch of $K$ substeps (e.g.\ $K = 20$, with merge as the last element) as a plain
+graph. Once the frame is covered, \code{computeDtKernel} sets $\Delta t = 0$ and an
+\code{active} flag to 0, and every kernel returns immediately when \code{active} is 0. The
+host launches batches until a flag copied back once per batch says the frame is done:
+$\lceil 150/K\rceil$ host waits per frame instead of $\sim$300. The cost is up to
+$K-1$ wasted no-op substeps per frame.
+
+\paragraph{6. Streams: overlap output with the next frame.}
+Today each frame ends with a synchronous \code{download} and a CPU \code{render} (PPM write)
+while the GPU sits idle. With the frame on \code{stream\_}:
+\begin{enumerate}[itemsep=1pt]
+  \item at the end of frame $f$, a device-to-device copy snapshots the particles into a
+    staging buffer, and an event \code{frameDone[f]} is recorded;
+  \item a copy stream waits on that event and copies the snapshot into one of two
+    \emph{pinned} host buffers with \code{cudaMemcpyAsync};
+  \item a host worker thread waits on the copy and renders / computes stats for frame $f$,
+    while \code{stream\_} already runs frame $f+1$.
+\end{enumerate}
+The snapshot is $\sim$280\,KB, so the copy is negligible; what is hidden is the render
+and the host round trip. The \code{--compare} CPU sim can run on another host thread the
+same way.
+
+\paragraph{7. Streams for occupancy (optional).}
+At $\sim$3k particles one simulation uses a small fraction of the GPU. Independent
+simulations (parameter sweeps, the three modes, ensembles) on separate streams, each with
+its own graph, would run concurrently and raise throughput nearly linearly until the GPU
+fills. Within one step there is little independent work (the stages form a chain), but
+two small wins exist: the two merge selects can run as parallel graph branches, and with a
+double-buffered grid the \code{clear\_grid} of step $s+1$ can overlap \code{g2p} of
+step $s$.
+
+\subsection{Correctness}
+
+None of this changes the arithmetic. P2G and restrict already use floating-point atomics,
+so runs are not bitwise reproducible today; the check is therefore the same one used for the
+CPU port: per-frame particle counts by type must match exactly for the first frames, and
+total mass and centre-of-mass height must match to round-off, against the current code and
+the CPU sim (\code{--compare}). Each phase below lands only after that check, plus a
+\code{compute-sanitizer} run.
+
+\subsection{Timing inside graphs}
+
+Once a frame is a single graph, the per-stage events of the stage timer no longer apply:
+events captured as graph nodes are re-recorded every iteration. The plan is to keep the
+timer at two granularities: per stage on the non-graph path, kept behind a
+\code{--no-graph} flag so the breakdown stays available, and per frame on the graph path.
+Kernel-level detail inside graphs comes from \code{nsys} (with
+\code{--cuda-graph-trace=node}).
+
+%==========================================================================================
+\section{Implementation plan}
+
+Each phase is a separate commit (or small PR) that keeps the simulation correct and is
+measured with \code{--timing} on the V100 before moving on.
+
+\begin{table}[H]
+\centering
+\renewcommand{\arraystretch}{1.25}
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{2.6cm} >{\raggedright\arraybackslash}X >{\raggedright\arraybackslash}X@{}}
+\toprule
+phase & work & done when \\
+\midrule
+0. Baseline &
+  Stage timer (this branch's first commit). Run 60 frames with \code{--timing-csv};
+  \code{nsys profile} one run. Record per-stage gpu/host ms, gpu idle share. &
+  Baseline table committed alongside the benchmark CSVs; hypothesis confirmed or rejected. \\
+1. Explicit stream &
+  Create \code{stream\_}; pass it to every kernel, memset, copy and CUB call. No
+  behaviour change. &
+  Same output; timer events on \code{stream\_}. \\
+2. Device $\Delta t$ &
+  \code{StepState}; fuse $|v|_{\max}$ into g2p; \code{computeDtKernel}; kernels read
+  $\Delta t$ from device memory. Host still loops and reads $t$ once per step. &
+  stable\_dt stage gone; one fewer launch pair per step. \\
+3. Device count, sync-free split &
+  Capacity-shaped launches; \code{passCount}; fixed $L-1$ split passes; overflow flag
+  checked per frame. &
+  No host waits in split. \\
+4. Sync-free merge &
+  Merge over capacity with sentinels; device count update; no pointer swap. &
+  No host waits anywhere in a step. \\
+5. Graph per substep &
+  Capture one substep (and a merge variant) once; \code{cudaGraphLaunch} per step. Keep
+  the eager path behind \code{--no-graph}. &
+  Speedup vs.\ phase 4 measured; results match. \\
+6. Graph per frame &
+  Conditional WHILE node over substeps with IF node for merge (CUDA $\ge$ 12.4); else the
+  $K$-step batch fallback. &
+  One launch, one wait per frame. \\
+7. Overlapped output &
+  Snapshot + pinned double buffer + copy stream + render thread. &
+  Frame wall time with rendering $\approx$ without. \\
+8. (Optional) &
+  Concurrent independent sims on streams; restrict/prolong over precomputed ghost lists;
+  double-buffered grid clear. &
+  Throughput (particle-steps/s) curve vs.\ number of sims. \\
+\bottomrule
+\end{tabularx}
+\caption{Phases, in order. Phases 1--4 are prerequisites for capture and are useful on
+their own, since each removes host round trips.}
+\label{tab:plan}
+\end{table}
+
+\paragraph{Expected effect.}
+If, as we expect, most of the $\sim$165\,$\mu$s substep is launch overhead and host waits,
+phases 2--4 remove the waits (roughly 2--5 round trips per step), phase 5 replaces
+$\sim$12 launches with one, and phase 6 removes the per-step host involvement entirely.
+The floor is then the sum of the kernel times themselves, which the timer's gpu ms column
+bounds from above. Phase 7 matters whenever frames are written: it removes render time from
+the critical path. The baseline numbers from phase 0 will turn this estimate into a target.
+
+\paragraph{Risks.}
+\begin{itemize}[itemsep=1pt]
+  \item \emph{Toolkit version.} Conditional nodes need CUDA 12.4 or later (toolkit and
+    driver); check the cluster module. The batch fallback works with any CUDA 11+.
+  \item \emph{Capacity-sized work.} Launching over capacity grows with refinement depth
+    ($4^{L-1}$). With more levels, use grid-stride loops sized for the GPU, or re-capture
+    the graph when the count crosses a threshold (\code{cudaGraphExecUpdate}).
+  \item \emph{Debuggability.} Errors inside a graph surface at the next sync; keep the
+    eager \code{--no-graph} path and run \code{compute-sanitizer} on it.
+\end{itemize}
+
+\end{document}
