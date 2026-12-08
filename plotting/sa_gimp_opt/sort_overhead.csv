@@ -1,0 +1,3 @@
+base_res,peak_particles,sort_off,sort_on,unit,overhead_pct
+64,26000,4915.6,5133.2,total_gpu_ms_60_frames_2_runs,4.43
+128,100000,0.6413,0.6494,ms_per_step_frames_0_54_mass_cutoff,1.26
