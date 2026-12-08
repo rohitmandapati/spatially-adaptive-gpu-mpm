@@ -4,6 +4,7 @@
 #include <vector>
 #include "adaptive_grid.h"
 #include "device_grid.cuh"
+#include "stage_timer.cuh"
 #include "water_sim.h"
 
 class GpuWaterSim {
@@ -23,6 +24,9 @@ class GpuWaterSim {
   int capacity() const { return capacity_; }
   int steps() const { return steps_; }
 
+  // Per-stage timing (off by default); main reads it once per frame with flush().
+  gpu::StageTimer& timer() { return timer_; }
+
  private:
   real stableDt();
   void particlesToGrid();
@@ -39,6 +43,7 @@ class GpuWaterSim {
   int* deviceCount_ = nullptr;          // particle count on the GPU, for appends in split
   int count_ = 0, capacity_ = 0;
   int steps_ = 0;
+  gpu::StageTimer timer_;
 
   real* speeds_ = nullptr;  // per-particle |v|, reduced in stableDt
   real* maxSpeed_ = nullptr;

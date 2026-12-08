@@ -25,6 +25,23 @@ python3 make_apng.py frames_adaptive gpu_adaptive.png 60
 | `--out DIR` | frame directory (default `frames_<mode>`); must be on shared storage, not `/tmp` |
 | `--no-render` | skip writing frames |
 | `--compare` | also step the CPU sim and print its stats each frame |
+| `--csv FILE` | per-frame wall time (and CPU time with `--compare`) |
+| `--timing` | time every stage with CUDA events and print a per-stage summary at the end |
+| `--timing-csv FILE` | also write per-frame, per-stage calls / GPU ms / host ms (implies `--timing`) |
+
+### Stage timing
+
+```sh
+srun -p v100 --gres=gpu:1 --time=0:05:00 ./build/sa_gimp_water -n 60 --no-render --timing-csv timing.csv
+```
+
+Each stage of a substep (`clear_grid`, `stable_dt`, `p2g`, `restrict`, `update_grid`,
+`prolong`, `g2p`, `split`, `merge`) and the per-frame host stages (`download`, `render`)
+are timed two ways: `gpu ms` is the span between CUDA events recorded around the stage,
+and `host ms` is the time the host spends in the stage's call. The events are read back
+once per frame, so timing adds no syncs inside a step. `gpu idle` in the summary is
+frame wall time not covered by any stage: launch gaps and host round trips. The summary
+skips frame 0 (one-time setup) when more than one frame is run.
 
 ## Files
 
@@ -34,6 +51,7 @@ python3 make_apng.py frames_adaptive gpu_adaptive.png 60
 | `water_sim.cuh/.cu` | `GpuWaterSim` and its kernels |
 | `device_grid.cuh` | adaptive grid on the GPU (per-level node arrays, node kinds, leaf levels) |
 | `gimp.cuh` | GIMP weights (device copy of the CPU `gimp.h`) |
+| `stage_timer.cuh` | per-stage CUDA-event and host timing used by `--timing` |
 | `gpu_types.cuh` | device `Vec2`, `Mat2`, `Particle`, `Node`, `Params` |
 | `scene.h` | scene constants and obstacle; keep in sync with the CPU `main.cpp` |
 | `render.cpp` | same frame image as the CPU `render.cpp` |

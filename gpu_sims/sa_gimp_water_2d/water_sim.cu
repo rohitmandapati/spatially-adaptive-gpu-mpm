@@ -10,6 +10,8 @@
 #include "gimp.cuh"
 
 using gpu::check;
+using gpu::ScopedStage;
+using gpu::Stage;
 
 static_assert(sizeof(gpu::Particle) == sizeof(Particle) &&
                   offsetof(gpu::Particle, type) == offsetof(Particle, type),
@@ -392,6 +394,7 @@ void GpuWaterSim::download(std::vector<Particle>& out) const {
 
 // Same formula as WaterSim::stableDt, with the max speed reduced on the GPU.
 real GpuWaterSim::stableDt() {
+  ScopedStage timed(timer_, Stage::StableDt);
   real vmax = 0;
   if (count_ > 0) {
     speedsKernel<<<blocks(count_), kThreads>>>(particles_, count_, speeds_);
@@ -416,7 +419,10 @@ void GpuWaterSim::advance(real frameDt) {
 
 // Same order as WaterSim::step.
 void GpuWaterSim::step(real dt) {
-  check(cudaMemset(grid_.nodes, 0, grid_.nodeCount() * sizeof(Node)));
+  {
+    ScopedStage timed(timer_, Stage::ClearGrid);
+    check(cudaMemset(grid_.nodes, 0, grid_.nodeCount() * sizeof(Node)));
+  }
   particlesToGrid();
   restrictToReal();
   updateGrid(dt);
@@ -428,12 +434,14 @@ void GpuWaterSim::step(real dt) {
 }
 
 void GpuWaterSim::particlesToGrid() {
+  ScopedStage timed(timer_, Stage::ParticlesToGrid);
   particlesToGridKernel<<<blocks(count_), kThreads>>>(grid_, params_, particles_, count_);
   checkLaunch();
 }
 
 // Finest to coarsest, so ghosts receiving data from finer ghosts pass it on too.
 void GpuWaterSim::restrictToReal() {
+  ScopedStage timed(timer_, Stage::Restrict);
   for (int l = grid_.finestLevel(); l > 0; l--) {
     const int r = grid_.res(l) + 1;
     restrictKernel<<<blocks(r * r), kThreads>>>(grid_, l);
@@ -442,12 +450,14 @@ void GpuWaterSim::restrictToReal() {
 }
 
 void GpuWaterSim::updateGrid(real dt) {
+  ScopedStage timed(timer_, Stage::UpdateGrid);
   updateGridKernel<<<blocks(grid_.nodeCount()), kThreads>>>(grid_, params_, dt);
   checkLaunch();
 }
 
 // Coarsest to finest, so every ghost's parents are already known.
 void GpuWaterSim::prolongToGhosts() {
+  ScopedStage timed(timer_, Stage::Prolong);
   for (int l = 1; l <= grid_.finestLevel(); l++) {
     const int r = grid_.res(l) + 1;
     prolongKernel<<<blocks(r * r), kThreads>>>(grid_, l);
@@ -456,6 +466,7 @@ void GpuWaterSim::prolongToGhosts() {
 }
 
 void GpuWaterSim::gridToParticles(real dt) {
+  ScopedStage timed(timer_, Stage::GridToParticles);
   gridToParticlesKernel<<<blocks(count_), kThreads>>>(grid_, params_, particles_, count_, dt);
   checkLaunch();
 }
@@ -464,6 +475,7 @@ void GpuWaterSim::gridToParticles(real dt) {
 // numLevels - 1 splits, so repeat until a pass splits nothing (the CPU re-examines
 // child 0 in place instead).
 void GpuWaterSim::splitParticles() {
+  ScopedStage timed(timer_, Stage::Split);
   for (int pass = 0; pass < grid_.numLevels - 1; pass++) {
     const int before = count_;
     splitKernel<<<blocks(count_), kThreads>>>(grid_, particles_, count_, deviceCount_, capacity_);
@@ -480,6 +492,7 @@ void GpuWaterSim::splitParticles() {
 // array has the same order as the CPU's.
 void GpuWaterSim::mergeParticles() {
   if (count_ == 0) return;
+  ScopedStage timed(timer_, Stage::Merge);
   const int n = count_;
   mergeKeysKernel<<<blocks(n), kThreads>>>(grid_, particles_, n, keys_, ids_, keep_);
   checkLaunch();
