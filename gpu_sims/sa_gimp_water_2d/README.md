@@ -28,6 +28,8 @@ python3 make_apng.py frames_adaptive gpu_adaptive.png 60
 | `--cpu-only` | run only the CPU sim (no GPU needed, e.g. on the login node) |
 | `--no-sort` | disable the periodic Morton/level sort of the particle array |
 | `--profile` | add per-phase GPU ms columns to the csv (CUDA events, ~15% overhead) |
+| `--no-fused-dt` | compute the max speed in a separate pass each step (old path) |
+| `--no-graph` | launch restrict/update/prolong separately instead of as one CUDA graph |
 | `--trace` | per-step `dt` / max speed on stderr; print grid nodes with \|v\| > 5000 |
 | `--base-res N` | coarsest cells per side (default 64); each doubling gives ~4x the particles |
 
@@ -37,7 +39,11 @@ in one GPU job.
 ## Known limitations
 
 **The sim blows up at `--base-res 128` and above (CPU and GPU alike).** Results in the
-report are all at the default resolution, 64, which runs 300 frames cleanly.
+report are at the default resolution, 64, which almost always runs 300 frames cleanly:
+the CPU run is deterministic and clean, and 1 of about 20 GPU runs hit the same blow-up
+at res 64 (one run of the original binary: frame 142 took 80345 steps and the particle
+count fell from ~23k to ~9k). Parallel atomics make the GPU's summation order, and so
+whether it triggers, vary from run to run.
 
 - `dt` is the simulated time one step advances. Each frame is 1/60 s, split into steps
   whose size is set by the fastest particle (CFL):

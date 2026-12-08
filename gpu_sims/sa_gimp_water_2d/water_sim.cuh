@@ -31,6 +31,7 @@ class GpuWaterSim {
   // Sums and clears the phase times (ms) recorded since the last call; syncs the device.
   std::array<double, kNumPhases> takeProfile();
   void enableTrace(bool on) { trace_ = on; }  // per-step dt / vmax / count on stderr
+  void setGraph(bool on) { useGraph_ = on; }  // replay restrict/update/prolong as one CUDA graph
   void setFusedDt(bool on) { fusedDt_ = on; }  // max speed from G2P, one host sync per step
   void setSortInterval(int steps) { sortInterval_ = steps; }  // 0 disables the spatial sort
 
@@ -41,9 +42,11 @@ class GpuWaterSim {
   real maxSpeedSlow();
   void fetchScalars();
   void particlesToGrid();
-  void restrictToReal();
-  void updateGrid(real dt);
-  void prolongToGhosts();
+  void restrictToReal(cudaStream_t s);
+  void uploadDt(real dt);
+  void updateGrid(real dt, cudaStream_t s);
+  void gridSegmentGraph();
+  void prolongToGhosts(cudaStream_t s);
   void gridToParticles(real dt);
   void splitParticles();
   void mergeParticles();
@@ -56,6 +59,11 @@ class GpuWaterSim {
   int count_ = 0, capacity_ = 0;
   int steps_ = 0;
   bool profile_ = false, trace_ = false, fusedDt_ = true;
+  bool useGraph_ = true;
+  cudaStream_t stream_ = nullptr;      // blocking stream the graph is captured on and launched in
+  cudaGraphExec_t graphExec_ = nullptr;
+  real* dtDevice_ = nullptr;           // this step's dt, read by the update kernel
+  real* dtHost_ = nullptr;             // pinned staging for dtDevice_
   bool vmaxValid_ = false;  // vmaxCache_ is the exact max speed of the current particles
   real vmaxCache_ = 0;
   unsigned long long* maxSpeedBits_ = nullptr;  // inside the deviceCount_ allocation

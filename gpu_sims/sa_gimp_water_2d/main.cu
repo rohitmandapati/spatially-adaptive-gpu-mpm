@@ -47,7 +47,7 @@ int main(int argc, char** argv) {
   int frames = 300;
   std::string mode = "adaptive";  // adaptive | coarse | fine
   std::string out, csvPath;
-  bool render = true, compare = false, cpuOnly = false, sort = true, profile = false, trace = false, fusedDt = true;
+  bool render = true, compare = false, cpuOnly = false, sort = true, profile = false, trace = false, fusedDt = true, graph = true;
   int base = scene::kBaseRes;
   for (int a = 1; a < argc; a++) {
     if (!std::strcmp(argv[a], "-n") && a + 1 < argc) frames = std::atoi(argv[++a]);
@@ -61,10 +61,11 @@ int main(int argc, char** argv) {
     else if (!std::strcmp(argv[a], "--profile")) profile = true;
     else if (!std::strcmp(argv[a], "--trace")) trace = true;
     else if (!std::strcmp(argv[a], "--no-fused-dt")) fusedDt = false;
+    else if (!std::strcmp(argv[a], "--no-graph")) graph = false;
     else if (!std::strcmp(argv[a], "--base-res") && a + 1 < argc) base = std::atoi(argv[++a]);
     else {
       std::printf("usage: %s [-n frames] [--mode adaptive|coarse|fine] [--out DIR] [--csv FILE] "
-                  "[--no-render] [--compare] [--cpu-only] [--no-sort] [--profile] [--trace] [--no-fused-dt] [--base-res N]\n"
+                  "[--no-render] [--compare] [--cpu-only] [--no-sort] [--profile] [--trace] [--no-fused-dt] [--no-graph] [--base-res N]\n"
                   "  --out DIR    frame directory (default frames_<mode>)\n"
                   "  --csv FILE   write per-frame timings (frame,particles,gpu_ms,cpu_ms)\n"
                   "  --no-render  skip writing frames\n"
@@ -72,6 +73,7 @@ int main(int argc, char** argv) {
                   "  --cpu-only   run only the CPU sim (no GPU needed); csv gpu_ms is left empty\n"
                   "  --profile    add per-phase GPU ms columns to the csv (CUDA events)\n"
                   "  --no-fused-dt  compute the max speed in a separate pass each step (old path)\n"
+                  "  --no-graph   launch restrict/update/prolong separately (no CUDA graph)\n"
                   "  --trace      per-step dt / max speed on stderr; print nodes with |v| > 5000\n"
                   "  --no-sort    disable the periodic spatial sort of particles (GPU)\n"
                   "  --base-res N coarsest cells per side (default 64); N=128 gives ~4x the particles\n",
@@ -128,6 +130,7 @@ int main(int argc, char** argv) {
     sim.enableProfile(profile);
     sim.enableTrace(trace);
     sim.setFusedDt(fusedDt);
+    sim.setGraph(graph);
 
     if (render) std::filesystem::create_directories(out);
     const real frameDt = 1.0 / 60;
