@@ -40,11 +40,13 @@ class GpuWaterSim {
   }
   void setGraph(bool on) { useGraph_ = on; }  // replay restrict/update/prolong as one CUDA graph
   void setFusedDt(bool on) { fusedDt_ = on; }  // max speed from G2P, one host sync per step
+  void setTiling(bool on) { tiling_ = on; }
   void setSortInterval(int steps) { sortInterval_ = steps; }  // 0 disables the spatial sort
 
  private:
   template <class F> void timed(Phase phase, F&& f);
   struct DeviceScalars { int count; int pad; unsigned long long maxSpeedBits; };
+  void releaseResources() noexcept;
   real stableDt();
   real maxSpeedSlow();
   void fetchScalars();
@@ -61,7 +63,7 @@ class GpuWaterSim {
 
   gpu::DeviceGrid grid_;
   gpu::Params params_;
-  gpu::Particle* particles_ = nullptr;  // capacity_ slots, first count_ in use
+  gpu::ParticleSoA particles_;  // capacity_ per array; first count_ in use
   int* deviceCount_ = nullptr;          // particle count on the GPU, for appends in split
   int count_ = 0, capacity_ = 0;
   int steps_ = 0;
@@ -79,14 +81,16 @@ class GpuWaterSim {
   size_t usedEvents_ = 0;
   int sortInterval_ = 10;  // steps between spatial sorts of the particle array
 
+  bool tiling_ = true;
+
   real* speeds_ = nullptr;  // per-particle |v|, reduced in stableDt
   real* maxSpeed_ = nullptr;
   void* scratch_ = nullptr;  // CUB temporary storage, sized for the largest CUB call
   size_t scratchBytes_ = 0;
 
   // Merge buffers, capacity_ entries each.
-  gpu::Particle* spare_ = nullptr;   // compaction target; swapped with particles_
-  gpu::Particle* merged_ = nullptr;  // merged particle at the sorted position of its group
+  gpu::ParticleSoA spare_;   // compaction target; swapped with particles_
+  gpu::ParticleSoA merged_;  // merged particle at the sorted position of its group
   unsigned long long *keys_ = nullptr, *sortedKeys_ = nullptr, *runKeys_ = nullptr;
   int *ids_ = nullptr, *sortedIds_ = nullptr, *runCounts_ = nullptr, *runOffsets_ = nullptr;
   unsigned char *keep_ = nullptr, *mergedFlag_ = nullptr;

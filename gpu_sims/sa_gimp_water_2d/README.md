@@ -102,3 +102,30 @@ differ by 0.04%.
 | `scene.h` | scene constants and obstacle; keep in sync with the CPU `main.cpp` |
 | `render.cpp` | same frame image as the CPU `render.cpp` |
 | `run_sweep.sh` | sort on/off sweep over `--base-res` |
+
+## SoA and transfer optimization
+
+Particles use separate scalar arrays, converted to host records at upload/download.
+P2G groups warp lanes with matching stencils and sums contributions before global atomics.
+G2P uses compact scalar stencil weights while preserving full support and FP64 arithmetic.
+The tested defaults are `MPM_COMPACT_G2P=ON` and `MPM_P2G_THREADS=128`.
+Use `--no-tiling` to select the original global-atomic P2G kernel.
+
+## Performance
+
+Measured on spark1 and spark2 (NVIDIA GB10), three trials of 40 frames.
+The first five frames are excluded. Times cover synchronized stepping; downloads and rendering are excluded.
+
+![Performance](benchmarks/performance.svg)
+
+| Node | Base | Upstream (ms/frame) | This branch (ms/frame) | Speedup |
+|---|---:|---:|---:|---:|
+| spark1 | 64 | 65.094 | 54.323 | 1.198× |
+| spark1 | 128 | 444.163 | 378.367 | 1.174× |
+| spark2 | 64 | 65.131 | 54.624 | 1.192× |
+| spark2 | 128 | 447.983 | 377.795 | 1.186× |
+
+Tested revision: `938f7fb41a50`; upstream: `6298d71`. Error bars show the trial range.
+This branch includes compact G2P and 128-thread P2G in addition to SoA and warp aggregation.
+
+[Results and raw CSVs](benchmarks/) · regenerate with `python benchmarks/plot.py` (requires matplotlib).
