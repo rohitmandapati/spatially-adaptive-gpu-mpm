@@ -69,4 +69,20 @@ struct Params {
   real wall;
 };
 
+// Per-substep state kept on the GPU so no step has to read anything back to the host.
+// Written only by kernels (and by beginFrameKernel at the start of a frame).
+struct StepState {
+  real t = 0;        // time covered in the current frame
+  real frameDt = 0;  // frame length (1/60 s)
+  real dt = 0;       // this substep's dt
+  unsigned long long vmaxBits = 0;  // max |v| as the bits of a non-negative double (atomicMax)
+  int count = 0;      // live particles
+  int passCount = 0;  // count at the start of the current split pass
+  int steps = 0;      // substeps taken since the start of the run
+  int overflow = 0;   // set if a split would have exceeded capacity
+  int numRuns = 0;    // merge: runs of equal keys (CUB run-length encode output)
+  int kept = 0;       // merge: surviving particles (CUB select output)
+  int added = 0;      // merge: merged particles (CUB select output)
+};
+
 }  // namespace gpu

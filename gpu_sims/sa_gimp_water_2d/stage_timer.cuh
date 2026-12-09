@@ -12,7 +12,8 @@
 // The difference between a frame's wall time and the sum of gpu_ms is GPU idle time:
 // launch gaps and host round trips, which is what CUDA graphs and streams target.
 //
-// A disabled timer costs one branch per stage; main enables it with --timing.
+// A disabled timer costs one branch per stage; main enables it with --timing, which
+// runs the sim in eager mode (graph nodes cannot carry the events).
 #include <cuda_runtime.h>
 #include <array>
 #include <chrono>
@@ -25,15 +26,15 @@ namespace gpu {
 // Stages in the order they run within a step, then the per-frame host stages.
 enum class Stage : int {
   ClearGrid,        // cudaMemset of all grid nodes
-  StableDt,         // speeds kernel + CUB max reduce + D2H copy of vmax
+  StableDt,         // max |v| kernel + dt kernel (all on the GPU)
   ParticlesToGrid,  // P2G scatter
   Restrict,         // ghost -> real, finest to coarsest, one launch per level
   UpdateGrid,       // grid velocity update + boundary conditions
   Prolong,          // real -> ghost, coarsest to finest, one launch per level
   GridToParticles,  // G2P gather + particle advection
-  Split,            // split passes, each with a D2H copy of the count
-  Merge,            // keys, sort, RLE, scan, merge, 2x select, copies (every 20th step)
-  Download,         // host stage: particles D2H for rendering and stats
+  Split,            // fixed split passes + step-end kernel (no host copies)
+  Merge,            // keys, sort, RLE, scan, merge, 2x select, join (every 20th step)
+  Download,         // host stage: wait for the frame's async copy to the host
   Render,           // host stage: PPM write
   Count
 };

@@ -73,7 +73,7 @@ int main(int argc, char** argv) {
   int frames = 300;
   std::string mode = "adaptive";  // adaptive | coarse | fine
   std::string out, csvPath, timingCsvPath;
-  bool render = true, compare = false, timing = false;
+  bool render = true, compare = false, timing = false, useGraph = true;
   for (int a = 1; a < argc; a++) {
     if (!std::strcmp(argv[a], "-n") && a + 1 < argc) frames = std::atoi(argv[++a]);
     else if (!std::strcmp(argv[a], "--mode") && a + 1 < argc) mode = argv[++a];
@@ -82,19 +82,23 @@ int main(int argc, char** argv) {
     else if (!std::strcmp(argv[a], "--no-render")) render = false;
     else if (!std::strcmp(argv[a], "--compare")) compare = true;
     else if (!std::strcmp(argv[a], "--timing")) timing = true;
+    else if (!std::strcmp(argv[a], "--no-graph")) useGraph = false;
     else if (!std::strcmp(argv[a], "--timing-csv") && a + 1 < argc) {
       timing = true;
       timingCsvPath = argv[++a];
     }
     else {
       std::printf("usage: %s [-n frames] [--mode adaptive|coarse|fine] [--out DIR] [--csv FILE] "
-                  "[--no-render] [--compare] [--timing] [--timing-csv FILE]\n"
+                  "[--no-render] [--compare] [--timing] [--timing-csv FILE] [--no-graph]\n"
                   "  --out DIR    frame directory (default frames_<mode>)\n"
                   "  --csv FILE   write per-frame timings (frame,particles,gpu_ms,cpu_ms)\n"
                   "  --no-render  skip writing frames\n"
                   "  --compare    also run the CPU sim and print its stats each frame\n"
                   "  --timing     time every stage with CUDA events; print a summary at the end\n"
-                  "  --timing-csv FILE  also write per-frame, per-stage timings (implies --timing)\n",
+                  "               (eager mode only, so it implies --no-graph)\n"
+                  "  --timing-csv FILE  also write per-frame, per-stage timings (implies --timing)\n"
+                  "  --no-graph   launch each substep's kernels directly instead of running each\n"
+                  "               frame as one CUDA graph; frames are then not overlapped\n",
                   argv[0]);
       return 1;
     }
@@ -126,7 +130,17 @@ int main(int argc, char** argv) {
     gpu::check(cudaGetDeviceProperties(&device, 0));
     std::printf("GPU: %s, mode %s, %zu particles\n", device.name, mode.c_str(),
                 cpu.particles().size());
-    GpuWaterSim sim(grid, WaterParams{}, scene::kWall, cpu.particles());
+    if (timing && useGraph) {
+      std::printf("--timing: per-stage events cannot go into a CUDA graph; using --no-graph\n");
+      useGraph = false;
+    }
+    GpuWaterSim sim(grid, WaterParams{}, scene::kWall, cpu.particles(), useGraph);
+    // Graph mode overlaps frames: frame f+1 is queued before frame f's output is processed,
+    // so rendering and stats run on the host while the GPU simulates the next frame.
+    const bool overlap = sim.usesGraph();
+    std::printf("execution: %s\n",
+                sim.usesGraph() ? "graph (one CUDA graph launch per frame, output overlapped)"
+                                : "eager (direct launches, one host sync per substep)");
     gpu::StageTimer& timer = sim.timer();
     timer.setEnabled(timing);
 
@@ -155,22 +169,21 @@ int main(int argc, char** argv) {
     long timedSteps = 0;
     int timedFrames = 0;
 
-    double simWallMs = 0;  // sum of per-frame sim.advance() times
+    // Per-frame time is GPU time from the frame's first substep to its last (events on
+    // the sim stream), so it is comparable between modes and excludes output work that
+    // overlaps the next frame. The loop wall time below is the end-to-end throughput.
+    double simWallMs = 0;
+    int prevSteps = 0, totalSteps = 0;
     const auto loopStart = std::chrono::steady_clock::now();
+    if (frames > 0) sim.enqueueFrame(frameDt);
     for (int f = 0; f < frames; f++) {
-      const int stepsBefore = sim.steps();
-      gpu::check(cudaDeviceSynchronize());
-      const auto t0 = std::chrono::steady_clock::now();
-      sim.advance(frameDt);
-      gpu::check(cudaDeviceSynchronize());
-      const double ms =
-          std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+      if (overlap && f + 1 < frames) sim.enqueueFrame(frameDt);
+      const GpuWaterSim::FrameOutput frame = sim.collectFrame();
+      const double ms = frame.gpuMs;
       simWallMs += ms;
+      totalSteps = frame.steps;
+      host.assign(frame.particles, frame.particles + frame.count);
 
-      {
-        gpu::ScopedStage stage(timer, gpu::Stage::Download);
-        sim.download(host);
-      }
       if (render) {
         gpu::ScopedStage stage(timer, gpu::Stage::Render);
         char path[512];
@@ -182,11 +195,11 @@ int main(int argc, char** argv) {
         if (f > 0 || frames == 1) {
           timed.add(t);
           timedWallMs += ms;
-          timedSteps += sim.steps() - stepsBefore;
+          timedSteps += frame.steps - prevSteps;
           timedFrames++;
         }
         if (timingCsv.is_open()) {
-          timingCsv << mode << ',' << f << ',' << sim.steps() << ',' << host.size() << ',' << ms
+          timingCsv << mode << ',' << f << ',' << frame.steps << ',' << host.size() << ',' << ms
                     << ',' << t.gpuSum();
           for (int i = 0; i < gpu::kStageCount; i++)
             timingCsv << ',' << t.calls[i] << ',' << t.gpuMs[i] << ',' << t.hostMs[i];
@@ -194,8 +207,9 @@ int main(int argc, char** argv) {
           timingCsv.flush();
         }
       }
-      print("gpu", f, sim.steps(), host.size(), stats(host), ms);
-      if (csv.is_open()) csv << mode << ',' << f << ',' << sim.steps() << ',' << host.size() << ',' << ms << ',';
+      prevSteps = frame.steps;
+      print("gpu", f, frame.steps, host.size(), stats(host), ms);
+      if (csv.is_open()) csv << mode << ',' << f << ',' << frame.steps << ',' << host.size() << ',' << ms << ',';
 
       double cms = 0;
       if (compare) {
@@ -210,14 +224,15 @@ int main(int argc, char** argv) {
         csv.flush();
       }
       std::fflush(stdout);
+      if (!overlap && f + 1 < frames) sim.enqueueFrame(frameDt);
     }
     const double loopWallMs = std::chrono::duration<double, std::milli>(
                                   std::chrono::steady_clock::now() - loopStart).count();
-    // Sim wall: time in sim.advance() only. Loop wall: also download, render, stats,
-    // --compare and timing readback.
+    // Sim wall: sum of per-frame GPU spans. Loop wall: the whole frame loop, including
+    // output, stats and --compare (and, in graph mode, overlapped with the simulation).
     std::printf("\ntotal sim wall time: %.3f ms over %d frames, %d steps (%.3f ms/frame, %.2f us/step)\n",
-                simWallMs, frames, sim.steps(), simWallMs / std::max(frames, 1),
-                1e3 * simWallMs / std::max(sim.steps(), 1));
+                simWallMs, frames, totalSteps, simWallMs / std::max(frames, 1),
+                1e3 * simWallMs / std::max(totalSteps, 1));
     std::printf("total loop wall time: %.3f ms\n", loopWallMs);
     if (timing) printTimingSummary(timed, timedWallMs, timedSteps, timedFrames);
   } catch (const std::exception& e) {

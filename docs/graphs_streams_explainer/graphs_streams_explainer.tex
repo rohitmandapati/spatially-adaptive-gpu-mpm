@@ -1,0 +1,474 @@
+\documentclass[11pt]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage{float}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,fit,calc,backgrounds}
+\usepackage[colorlinks=true,linkcolor=blue!50!black,urlcolor=blue!50!black]{hyperref}
+
+\definecolor{codebg}{gray}{0.96}
+\lstset{
+  language=C++, basicstyle=\ttfamily\small, backgroundcolor=\color{codebg},
+  keywordstyle=\color{blue!60!black}\bfseries, commentstyle=\color{green!40!black}\itshape,
+  frame=single, rulecolor=\color{gray!40}, columns=fullflexible, breaklines=true,
+  morekeywords={__global__,__device__,real,cudaStream_t,cudaGraph_t,cudaGraphExec_t,
+    cudaGraphConditionalHandle},
+  xleftmargin=4pt, xrightmargin=4pt
+}
+\newcommand{\code}[1]{\texttt{#1}}
+\newcommand{\file}[1]{\texttt{\small #1}}
+
+\title{CUDA Graphs and Streams in the GPU SA-GIMP Water Simulation\\[2pt]
+\large how the frame graph, the device step state and the output pipeline work}
+\author{\code{gpu\_sims/sa\_gimp\_water\_2d}, branch \code{graphs-streaming-optimizations}}
+\date{December 2026}
+
+\begin{document}
+\emergencystretch=2em
+\maketitle
+
+\begin{abstract}
+\noindent
+This is item 2 of the ranked plan in the GPU simulation explainer
+(\file{docs/gpu\_sim\_explainer}): remove the host from the substep loop, then run each frame
+as one CUDA graph and overlap each frame's output with the next frame. The baseline profile
+(\file{timing/sa\_gimp\_nsys.txt}) showed about two synchronous copies and twelve kernel launches
+per substep, with the GPU idle for 22--40\% of the time. After this change a frame is one
+\code{cudaGraphLaunch} with no host reads inside it, and the per-frame download runs on a
+second stream. This note explains each piece, how to run and profile it, and how to
+compare it with the baseline. It does not report new measurements: those come from
+running \file{scripts/nsys\_profile.sh} on the cluster.
+\end{abstract}
+
+\tableofcontents
+
+%==========================================================================================
+\section{What changed, in one page}
+
+\begin{table}[H]
+\centering
+\renewcommand{\arraystretch}{1.2}
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{3.3cm} >{\raggedright\arraybackslash}X >{\raggedright\arraybackslash}X@{}}
+\toprule
+ & before (baseline, \code{0743268}) & now \\
+\midrule
+time step $\Delta t$ & speeds kernel + CUB max, copied to the host; host computes $\Delta t$ &
+  \code{maxSpeedKernel} (one block reduce + \code{atomicMax}) and \code{computeDtKernel}; $\Delta t$
+  stays on the GPU \\
+particle count & on the host, read back after every split pass and twice per merge &
+  \code{StepState::count} on the GPU only \\
+launch sizes & \code{count} particles & \code{capacity} slots; threads past the live count return \\
+split & host loop, stop when a pass adds nothing & always $L-1$ passes; a pass with nothing
+  to split is cheap \\
+merge & CUB calls sized by \code{count}, two counts copied back, buffers swapped &
+  all passes over \code{capacity}; counts stay on the GPU; result joined in place \\
+substep loop & host \code{for} loop over $t$ &
+  WHILE conditional node, condition set on the GPU \\
+merge every 20 steps & host \code{if} & IF conditional node \\
+frame output & synchronous copy after the frame &
+  snapshot on the GPU, async copy on a second stream while the next frame runs \\
+host waits per frame & $\approx$350 ($\approx$2.2 per substep) & 1 (for the frame's output) \\
+\bottomrule
+\end{tabularx}
+\caption{Summary. The arithmetic of every kernel is unchanged; only who decides what runs
+next, and where the bookkeeping lives, has moved.}
+\label{tab:summary}
+\end{table}
+
+\paragraph{How to run it.} From \file{gpu\_sims/sa\_gimp\_water\_2d} on the login node:
+\begin{lstlisting}[language=bash]
+scripts/build.sh
+scripts/nsys_profile.sh 10                         # graph mode (default)
+EXTRA_ARGS=--no-graph scripts/nsys_profile.sh 10   # eager mode
+\end{lstlisting}
+The first writes \file{timing/sa\_gimp\_nsys\_graph.*}, the second
+\file{timing/sa\_gimp\_nsys\_eager.*}.
+Each profile run ends by comparing itself with the baseline profile; see
+Section~\ref{sec:measure}. Graph mode is the default. \code{--no-graph} (eager mode) runs
+exactly the same kernels without a graph and with one host sync per substep; it exists for
+per-stage timing (\code{--timing}) and debugging.
+
+%==========================================================================================
+\section{Step 1: the GPU keeps its own books}
+
+A CUDA graph is a fixed list of operations with fixed arguments. Anything the host has to
+read in the middle of a frame (a $\Delta t$, a count, ``did that pass add particles?'') breaks
+the list. So the first step, which is useful on its own, is to move every such value to the
+GPU.
+
+\subsection{\code{StepState}}
+
+\file{gpu\_types.cuh} adds one small struct, allocated once on the device and written only
+by kernels:
+
+\begin{lstlisting}
+struct StepState {
+  real t, frameDt, dt;            // time covered in this frame, frame length, this dt
+  unsigned long long vmaxBits;    // max |v| as the bits of a non-negative double
+  int count, passCount;           // live particles; count at the start of a split pass
+  int steps, overflow;            // substeps so far; split exceeded capacity
+  int numRuns, kept, added;       // merge: CUB run-length and select outputs
+};
+\end{lstlisting}
+
+Kernels take a \code{StepState*} and read \code{count} and \code{dt} from it instead of
+taking them as launch arguments.
+
+\subsection{Time step without the host}
+
+\code{maxSpeedKernel} computes $|v_p|$ for every live particle, reduces the speeds within
+each warp with shuffle instructions, then across the block in shared memory, and does one
+\code{atomicMax} per block on the bit pattern of the result. For non-negative doubles, the
+IEEE bit pattern, read as an unsigned integer, orders the same way as the value, so the
+atomic max of the bits is the bits of the max. This gives exactly the value that
+\code{cub::DeviceReduce::Max} gave, in one kernel instead of three operations and a copy.
+
+\code{computeDtKernel} (one thread) then applies the same formula as before,
+\begin{equation}
+  \Delta t = \min\!\Bigl(\frac{\mathrm{CFL}\,\Delta x}{c + v_{\max}},\;
+  \frac{\rho\,\Delta x^2}{4\mu},\; t_{\text{frame}} - t\Bigr),
+\end{equation}
+with the constants computed once on the host, and clears \code{vmaxBits} for the next
+substep. \code{stepEndKernel} adds $\Delta t$ to $t$ and increments \code{steps}.
+
+\subsection{Launching without knowing the count}
+
+The host no longer knows how many particles there are, so particle kernels are launched
+over the buffer's capacity, $n_0\cdot 4^{L-1}$ (46{,}208 for the reference scene, 181 blocks of
+256 threads), and each thread returns if its index is at or past \code{state->count}. Idle
+threads cost far less than the host round trip they replace.
+
+\subsection{Split}
+
+Before, the host ran a split pass, copied the count back, and stopped once a pass added
+nothing. Now every substep runs exactly $L-1$ passes. Before each pass, a one-thread
+\code{splitPrepKernel} copies \code{count} into \code{passCount}; the split kernel examines
+only the first \code{passCount} particles, so children appended during a pass (with
+\code{atomicAdd} on \code{count}) wait for the next pass, as before. A pass with nothing to
+split is a single short kernel.
+
+If a split would exceed capacity, the kernel sets \code{overflow} and does not write its
+children; a final \code{splitPrepKernel} clamps \code{count} to capacity so no later kernel
+reads past the buffer. The host sees the flag when it collects the frame and throws, as
+before.
+
+\subsection{Merge}
+
+The merge pipeline (keys, radix sort, run-length encode, scan, merge runs, two selects)
+used to be sized by the live count, and the host read the number of survivors back to know
+where to put the merged particles. Now:
+\begin{itemize}[itemsep=2pt]
+  \item Every pass runs over \code{capacity} entries. \code{mergeKeysKernel} gives dead slots
+    the no-merge key (all ones, so they sort last) and \code{keep = 0}, so the selects drop
+    them.
+  \item The run count and both select counts are written into \code{StepState}
+    (\code{numRuns}, \code{kept}, \code{added}), not copied to the host.
+  \item The two selects write to separate buffers (\code{spare}, \code{mergedCompact}), and
+    \code{finishMergeKernel} joins them back into the particle array (survivors first, then
+    merged particles, the same order as before) and sets \code{count = kept + added}.
+\end{itemize}
+The last point also removes the pointer swap between the particle and spare buffers. A
+captured graph bakes in pointer arguments, so the particle array must keep one address.
+
+Sorting \code{capacity} keys instead of \code{count} keys costs more GPU time per merge (one
+merge every 20 substeps). Item~5 of the ranked plan, sorting only the key bits in use,
+reduces that cost.
+
+%==========================================================================================
+\section{Step 2: one graph per frame}
+
+\subsection{Structure}
+
+With no host reads left, a whole frame can be a graph. CUDA 12.4 added \emph{conditional
+nodes}: a WHILE node runs its body graph while a condition is non-zero, and an IF node runs
+its body once if it is non-zero. A kernel sets the condition with
+\code{cudaGraphSetConditional(handle, value)}.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[
+  node distance=5mm and 4mm,
+  box/.style={rounded corners=2pt, draw, minimum height=9mm, align=center,
+              font=\footnotesize, inner sep=3pt},
+  kern/.style={box, fill=blue!8},
+  setter/.style={box, fill=orange!18},
+  cond/.style={box, fill=green!12, minimum width=24mm},
+  ar/.style={-{Stealth[length=2mm]}, thick}]
+  \node[kern] (begin) {\code{beginFrameKernel}\\\scriptsize $t=0$, launched before the graph};
+  \node[cond, right=8mm of begin] (while) {WHILE\\\scriptsize $t < t_{\text{frame}}$};
+  \draw[ar, dashed] (begin) -- (while);
+
+  \node[kern, below=12mm of begin, xshift=-6mm] (sub) {substep\\\scriptsize child graph:\\[-2pt]\scriptsize captured};
+  \node[setter, right=of sub] (sm) {\code{setMergeCond}\\\scriptsize steps \% 20 == 0};
+  \node[cond, right=of sm] (if) {IF};
+  \node[setter, right=of if] (sl) {\code{setLoopCond}\\\scriptsize $t < t_{\text{frame}}$};
+  \draw[ar] (sub) -- (sm); \draw[ar] (sm) -- (if); \draw[ar] (if) -- (sl);
+  \node[kern, below=8mm of if] (merge) {merge\\\scriptsize child graph: captured};
+  \draw[ar, dotted] (if) -- (merge);
+
+  \begin{scope}[on background layer]
+    \node[draw, rounded corners, fill=gray!5, fit=(sub)(sm)(if)(sl)(merge), inner sep=4mm,
+          label={[font=\scriptsize]above left:WHILE body}] (body) {};
+  \end{scope}
+  \draw[ar, dotted] (while.south) -- (while.south |- body.north);
+\end{tikzpicture}
+\caption{The frame graph. Blue: work captured from the same functions eager mode launches
+directly. Orange: one-thread kernels that set conditions. Green: conditional nodes.}
+\label{fig:graph}
+\end{figure}
+
+The top-level graph holds a single WHILE node. Its handle is created with default value 1
+and \code{cudaGraphCondAssignDefault}, so the body always runs at least once per launch, as
+the host loop did. The body is:
+\begin{enumerate}[itemsep=2pt]
+  \item \textbf{substep}: a child graph captured from \code{enqueueSubstep()} (max speed,
+    $\Delta t$, grid clear, P2G, restrict, grid update, prolong, G2P, split passes, step end);
+  \item \textbf{\code{setMergeCondKernel}}: sets the IF condition to
+    \code{steps \% 20 == 0};
+  \item \textbf{IF}: its body is a child graph captured from \code{enqueueMerge()};
+  \item \textbf{\code{setLoopCondKernel}}: sets the WHILE condition to $t < t_{\text{frame}}$.
+\end{enumerate}
+
+\paragraph{Why this layout.} It uses only patterns the CUDA programming guide documents: a
+kernel upstream of an IF node in the same graph sets its condition, and a kernel inside a
+WHILE body sets the loop's own condition. The two setters are therefore plain kernel nodes
+added directly to the body graph, not captured inside the child graphs. The conditional
+bodies contain only kernels, memsets and child graphs, which the guide allows. The IF
+handle has no default; its setter runs before it in every iteration.
+
+\subsection{How it is built}
+
+\code{GpuWaterSim::buildFrameGraph()} (\file{water\_sim.cu}) runs once, in the constructor:
+\begin{lstlisting}
+cudaGraphCreate(&frameGraph_, 0);
+cudaGraphConditionalHandleCreate(&loop, frameGraph_, 1, cudaGraphCondAssignDefault);
+body = addConditional(&loopNode, frameGraph_, ..., loop, cudaGraphCondTypeWhile);
+
+substep = capture([&] { enqueueSubstep(); });           // stream capture -> cudaGraph_t
+cudaGraphAddChildGraphNode(&substepNode, body, nullptr, 0, substep);
+cudaGraphConditionalHandleCreate(&merge, body, 0, 0);
+setMerge  = addSetterNode(body, substepNode, setMergeCondKernel, merge, state_);
+mergeBody = addConditional(&mergeNode, body, &setMerge, 1, merge, cudaGraphCondTypeIf);
+cudaGraphAddChildGraphNode(..., mergeBody, ..., capture([&] { enqueueMerge(); }));
+addSetterNode(body, mergeNode, setLoopCondKernel, loop, state_);
+
+cudaGraphInstantiate(&frameExec_, frameGraph_, 0);
+\end{lstlisting}
+The CUB calls in the merge are captured like any other stream work; their temporary
+storage is allocated once in the constructor, so nothing is allocated during capture.
+Per-stage timer events are switched off during capture.
+
+Each frame is then:
+\begin{lstlisting}
+cudaEventRecord(frameStart_[slot], stream_);
+beginFrameKernel<<<1, 1, 0, stream_>>>(state_, frameDt);
+cudaGraphLaunch(frameExec_, stream_);   // ~150 substeps, no host involvement
+cudaEventRecord(frameEnd_[slot], stream_);
+enqueueSnapshot(slot);                  // Section 4
+\end{lstlisting}
+
+\paragraph{Version and fallback.} Conditional nodes need CUDA 12.4 or later; the cluster's
+nsys 2025.1 and CCCL 2.8 point to CUDA 12.8 or 12.9. If the toolkit is older, the graph code is
+compiled out; if building or instantiating the graph fails at run time, the constructor
+prints the error and switches to eager mode. Either way the run continues and prints
+\code{execution: eager} at the top.
+
+\subsection{Eager mode (\code{--no-graph})}
+
+Eager mode launches the same \code{enqueueSubstep()} and \code{enqueueMerge()} work
+directly on the sim stream. After each substep it copies \code{StepState} back (one host
+sync) to test $t < t_{\text{frame}}$, and it counts steps on the host to decide when to
+merge. It is the graph's work minus the graph: comparing the two isolates what the graph
+saves. It is also the only mode where \code{--timing} works, because a graph node cannot
+carry the timer's per-stage events; \code{--timing} therefore implies \code{--no-graph}.
+
+%==========================================================================================
+\section{Step 3: streams for output}
+\label{sec:streams}
+
+Before, each frame ended with a synchronous copy of the particles to the host, then the
+host rendered and printed stats while the GPU sat idle. Now the sim uses two non-blocking
+streams and two output slots:
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[x=1cm, y=0.8cm,
+  frame/.style={draw, rounded corners=1pt, fill=blue!10, minimum height=6mm, font=\scriptsize},
+  snap/.style={draw, fill=orange!25, minimum height=6mm, font=\scriptsize},
+  copy/.style={draw, fill=green!15, minimum height=6mm, font=\scriptsize},
+  host/.style={draw, fill=gray!15, minimum height=6mm, font=\scriptsize}]
+  \node[font=\footnotesize, anchor=east] at (0,2) {sim stream};
+  \node[font=\footnotesize, anchor=east] at (0,1) {copy stream};
+  \node[font=\footnotesize, anchor=east] at (0,0) {host};
+  \node[frame, anchor=west, minimum width=4cm] at (0.1,2) {frame $f$ graph};
+  \node[snap, anchor=west, minimum width=0.5cm] at (4.1,2) {s};
+  \node[frame, anchor=west, minimum width=4cm] at (4.6,2) {frame $f{+}1$ graph};
+  \node[snap, anchor=west, minimum width=0.5cm] at (8.6,2) {s};
+  \node[frame, anchor=west, minimum width=2.6cm] at (9.1,2) {frame $f{+}2$ \dots};
+  \node[copy, anchor=west, minimum width=1cm] at (4.6,1) {D2H $f$};
+  \node[copy, anchor=west, minimum width=1cm] at (9.1,1) {D2H $f{+}1$};
+  \node[host, anchor=west, minimum width=2.6cm] at (5.6,0) {render, stats $f$};
+  \node[host, anchor=west, minimum width=2.1cm] at (10.1,0) {render $f{+}1$};
+  \draw[-{Stealth[length=1.5mm]}] (4.35,1.7) -- (4.9,1.3);
+  \draw[-{Stealth[length=1.5mm]}] (5.6,0.7) -- (5.9,0.3);
+\end{tikzpicture}
+\caption{Frame pipeline in graph mode. ``s'' is the snapshot kernel. Frame $f{+}1$ is queued
+before the host waits for frame $f$'s output, so the copy and the host work overlap the next
+frame's simulation.}
+\label{fig:streams}
+\end{figure}
+
+\begin{enumerate}[itemsep=2pt]
+  \item At the end of frame $f$, \code{snapshotKernel} on the sim stream copies the live
+    particles and the \code{StepState} into staging slot $f \bmod 2$ on the GPU, and an event
+    \code{snapshotReady} is recorded.
+  \item The copy stream waits for that event and copies the slot to pinned host memory
+    with \code{cudaMemcpyAsync}, then records \code{copyDone}. The host does not know the count
+    until the copy lands, so the copy covers the whole capacity (4.4\,MB here; at PCIe
+    speeds well under a millisecond, and overlapped).
+  \item Meanwhile the sim stream starts frame $f{+}1$. The snapshot is what makes this
+    safe: frame $f{+}1$ changes the particle array while frame $f$'s copy is still in flight.
+  \item \code{collectFrame()} waits on \code{copyDone} for the oldest frame and returns a
+    pointer into the pinned buffer, with the frame's step count, particle count and GPU time.
+\end{enumerate}
+
+\code{main.cu} queues frame $f{+}1$ before collecting frame $f$, so at most two frames are in
+flight and each slot is free again by the time it is reused: frame $f{+}2$ is only queued
+after frame $f$ has been collected, and collecting waited for its copy. In eager mode the
+host drives every substep, so there is nothing to overlap; frames are queued one at a time.
+
+%==========================================================================================
+\section{Measuring it}
+\label{sec:measure}
+
+\subsection{What ``frame time'' means now}
+
+Each frame is bracketed by two events on the sim stream, \code{frameStart} before
+\code{beginFrameKernel} and \code{frameEnd} after the graph. The per-frame ``ms'' in the
+output, and the \code{total sim wall time}, is the time between them: GPU time from the start
+of the frame's first substep to the end of its last. This excludes the snapshot, the copy
+and the host's rendering, which overlap the next frame. The baseline measured host time
+around \code{sim.advance()} with device syncs on both sides; that is the same span plus a
+few microseconds of host overhead, so the two are comparable. The \code{total loop wall
+time} line is the end-to-end throughput of the whole loop, output included.
+
+\subsection{Profiling}
+
+\file{scripts/nsys\_profile.sh} now:
+\begin{itemize}[itemsep=2pt]
+  \item names runs \code{sa\_gimp\_nsys\_graph} or \code{sa\_gimp\_nsys\_eager} (from
+    \code{EXTRA\_ARGS}), so the baseline \file{timing/sa\_gimp\_nsys.txt} is not overwritten;
+  \item passes \code{--cuda-graph-trace=node}, so that kernels inside the graph appear one
+    by one in \code{cuda\_gpu\_kern\_sum} (with the default graph-level tracing they would
+    not);
+  \item passes \code{--cuda-event-trace=false}, which nsys suggested to cut tracing overhead
+    (each of these two flags is only passed if the installed nsys knows it);
+  \item records the flags it used in the text file;
+  \item ends by running \file{scripts/frame\_times.py} against the baseline, writing
+    \file{<name>\_vs\_baseline.txt} and \file{<name>\_vs\_baseline.csv} in \file{timing/}.
+\end{itemize}
+Node-level graph tracing adds some overhead of its own, so compare graph and eager runs
+made with the same script.
+
+\subsection{Comparing runs: \file{scripts/frame\_times.py}}
+
+\begin{lstlisting}[language=bash]
+scripts/frame_times.py timing/sa_gimp_nsys_graph.txt
+scripts/frame_times.py --baseline timing/sa_gimp_nsys.txt timing/sa_gimp_nsys_graph.txt \
+    --csv timing/graph_vs_baseline.csv
+\end{lstlisting}
+It reads any run's text output (an nsys \file{.txt} or plain stdout) and prints:
+\begin{itemize}[itemsep=2pt]
+  \item each frame's time, step count and particle count; with \code{--baseline}, both runs
+    side by side with a per-frame speedup, and a \code{*} on frames whose steps or particle
+    counts differ;
+  \item totals: sim wall time, mean and median ms per frame (frame 0 left out by default),
+    $\mu$s per substep, loop wall time;
+  \item from the nsys tables, if present: total kernel time, memset and copy time, and calls
+    and host time for \code{cudaLaunchKernel}, \code{cudaGraphLaunch}, \code{cudaMemcpy},
+    \code{cudaMemcpyAsync}, \code{cudaStreamSynchronize} and \code{cudaEventSynchronize}.
+\end{itemize}
+It uses only the Python standard library, so it runs on the cluster.
+
+\subsection{What to expect}
+
+\begin{itemize}[itemsep=2pt]
+  \item \textbf{API calls.} \code{cudaLaunchKernel} should fall from about 19{,}000 per 10 frames
+    to about 20 (two small kernels per frame), \code{cudaGraphLaunch} should equal the number of
+    frames, and \code{cudaMemcpy} should fall from about 3{,}500 to near zero (the remaining copies
+    are the per-frame async ones).
+  \item \textbf{GPU idle time} should mostly disappear: the baseline's $\approx$37\,$\mu$s
+    per substep unprofiled ($\approx$84\,$\mu$s under nsys).
+  \item \textbf{Kernel time} will go up somewhat: particle kernels launch 181 blocks instead
+    of 12, split always runs its passes, and every merge sorts and selects over capacity and
+    copies survivors back. These are short kernels, but they are not free, and node-level
+    tracing makes them look longer.
+  \item \textbf{Net:} the baseline substep was $\approx$165\,$\mu$s with $\approx$128\,$\mu$s of
+    GPU work, so the ceiling for this change alone is roughly 1.3$\times$, less whatever the
+    extra kernel work costs. The grid passes (item 1 of the plan) remain the largest kernel
+    cost.
+\end{itemize}
+
+%==========================================================================================
+\section{Checking correctness}
+
+None of the physics changed, but every count and time step now flows through new code.
+\begin{enumerate}[itemsep=2pt]
+  \item \textbf{Against the baseline.} For the first frames, before splitting starts, the
+    per-frame step counts and particle counts should match the baseline exactly, and mass
+    should be identical (it is conserved by construction). Later frames may drift slightly,
+    because P2G uses floating-point atomics and was never bitwise reproducible.
+    \code{frame\_times.py --baseline} marks differing frames with \code{*}.
+  \item \textbf{Graph vs eager.} Both modes run the same kernels in the same order, so a
+    graph run and a \code{--no-graph} run should agree to the same tolerance.
+  \item \textbf{Against the CPU sim.} \code{--compare} still steps the CPU reference each frame.
+  \item \textbf{Memory errors.} Run the sanitizer on a short eager run and a short graph run:
+\begin{lstlisting}[language=bash]
+srun -p v100 --gres=gpu:1 --time=0:10:00 compute-sanitizer ./build/sa_gimp_water -n 2 --no-render --no-graph
+srun -p v100 --gres=gpu:1 --time=0:10:00 compute-sanitizer ./build/sa_gimp_water -n 2 --no-render
+\end{lstlisting}
+\end{enumerate}
+
+\paragraph{Troubleshooting.}
+\begin{itemize}[itemsep=2pt]
+  \item \emph{``CUDA graph setup failed (\dots); running in eager mode''}: graph construction
+    or instantiation was refused. The message names the CUDA error. The run is still
+    correct, just eager.
+  \item \emph{Link error for \code{cudaGraphSetConditional}}: it is declared as a CUDA runtime
+    builtin and should not need separate compilation. If a toolkit disagrees, set the
+    target property \code{CUDA\_SEPARABLE\_COMPILATION} to \code{ON} and link
+    \code{CUDA::cudadevrt} in \file{CMakeLists.txt}.
+  \item \emph{``Particle capacity exceeded in split''}: the same overflow as before, now
+    reported when the frame is collected.
+\end{itemize}
+
+\section{Files}
+
+\begin{table}[H]
+\centering
+\begin{tabularx}{\textwidth}{@{}l X@{}}
+\toprule
+file & change \\
+\midrule
+\file{gpu\_types.cuh} & \code{StepState} \\
+\file{water\_sim.cuh/.cu} & state kernels, capacity-sized launches, sync-free split and merge,
+  frame graph, eager mode, snapshot and async output, \code{enqueueFrame} /
+  \code{collectFrame} API \\
+\file{main.cu} & \code{--no-graph}; frames queued one ahead in graph mode; per-frame time from
+  events; \code{execution:} line \\
+\file{stage\_timer.cuh} & stage descriptions; eager-mode only \\
+\file{scripts/nsys\_profile.sh} & run names, graph node tracing, baseline comparison \\
+\file{scripts/frame\_times.py} & new: per-frame times and comparisons \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\end{document}

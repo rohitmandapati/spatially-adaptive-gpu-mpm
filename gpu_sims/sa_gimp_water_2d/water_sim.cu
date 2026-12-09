@@ -1,15 +1,24 @@
 #include "water_sim.cuh"
 #include <cub/device/device_radix_sort.cuh>
-#include <cub/device/device_reduce.cuh>
 #include <cub/device/device_run_length_encode.cuh>
 #include <cub/device/device_scan.cuh>
 #include <cub/device/device_select.cuh>
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdio>
+#include <stdexcept>
 #include "gimp.cuh"
 
 using gpu::check;
+using gpu::StepState;
+
+// WHILE / IF conditional graph nodes arrived in CUDA 12.4.
+#if defined(CUDART_VERSION) && CUDART_VERSION >= 12040
+#define SA_GIMP_HAVE_CONDITIONAL_GRAPHS 1
+#else
+#define SA_GIMP_HAVE_CONDITIONAL_GRAPHS 0
+#endif
 using gpu::ScopedStage;
 using gpu::Stage;
 
@@ -76,17 +85,67 @@ __device__ int parents1D(int i, int idx[2], real w[2]) {
   return 2;
 }
 
-__global__ void speedsKernel(const gpu::Particle* particles, int count, real* speeds) {
+// ---------------------------------------------------------------------------
+// Step-state kernels. These replace the host's bookkeeping (dt, frame time, particle
+// count, step counter) so that a frame never reads anything back.
+
+// t = 0 for a new frame. Runs before the frame's first substep.
+__global__ void beginFrameKernel(StepState* s, real frameDt) {
+  s->t = 0;
+  s->frameDt = frameDt;
+  s->vmaxBits = 0;
+}
+
+// Max |v| over live particles: warp shuffles, then one atomicMax per block on the bit
+// pattern of the (non-negative) double, which orders like the value itself. Replaces the
+// speeds kernel + CUB DeviceReduce::Max + copy to the host. vmaxBits must be 0 on entry.
+__global__ void maxSpeedKernel(const gpu::Particle* particles, StepState* s) {
+  __shared__ real warpMax[kThreads / 32];
   const int k = blockIdx.x * blockDim.x + threadIdx.x;
-  if (k >= count) return;
-  speeds[k] = hypot(particles[k].v.x, particles[k].v.y);
+  real v = 0;
+  if (k < s->count) v = hypot(particles[k].v.x, particles[k].v.y);
+  for (int o = 16; o > 0; o >>= 1) v = fmax(v, __shfl_down_sync(0xffffffffu, v, o));
+  if ((threadIdx.x & 31) == 0) warpMax[threadIdx.x >> 5] = v;
+  __syncthreads();
+  if (threadIdx.x < 32) {
+    v = threadIdx.x < blockDim.x / 32 ? warpMax[threadIdx.x] : 0;
+    for (int o = 16; o > 0; o >>= 1) v = fmax(v, __shfl_down_sync(0xffffffffu, v, o));
+    if (threadIdx.x == 0 && v > 0)
+      atomicMax(&s->vmaxBits, (unsigned long long)__double_as_longlong(v));
+  }
+}
+
+// dt = min(stable dt, time left in the frame); same arithmetic as WaterSim::stableDt and
+// the CPU frame loop. Resets vmaxBits for the next substep.
+__global__ void computeDtKernel(StepState* s, real soundSpeed, real cflDx, real dtVisc) {
+  const real vmax = __longlong_as_double((long long)s->vmaxBits);
+  const real dtWave = cflDx / (soundSpeed + vmax);
+  s->dt = fmin(fmin(dtWave, dtVisc), s->frameDt - s->t);
+  s->vmaxBits = 0;
+}
+
+// End of a substep: advance the frame time and the step counter.
+__global__ void stepEndKernel(StepState* s) {
+  s->t += s->dt;
+  s->steps++;
+}
+
+// Before each split pass: fix the number of particles the pass examines, so children
+// appended during the pass are left for the next one. Also clamps the count after an
+// overflowing pass (the host throws when it sees the flag).
+__global__ void splitPrepKernel(StepState* s, int capacity) {
+  if (s->count > capacity) {
+    s->overflow = 1;
+    s->count = capacity;
+  }
+  s->passCount = s->count;
 }
 
 // One thread per particle; scatter m, mv, f with atomicAdd. (WaterSim::particlesToGrid)
 __global__ void particlesToGridKernel(DeviceGrid g, Params P, const gpu::Particle* particles,
-                                      int count) {
+                                      const StepState* st) {
   const int k = blockIdx.x * blockDim.x + threadIdx.x;
-  if (k >= count) return;
+  if (k >= st->count) return;
   const gpu::Particle p = particles[k];
   const ParticleStencil s = stencilFor(g, p);
   const Mat2 stress = Mat2::identity(-pressure(P, p.J)) + P.viscosity * (p.C + p.C.transpose());
@@ -127,9 +186,10 @@ __global__ void restrictKernel(DeviceGrid g, int l) {
 }
 
 // One thread per node of all levels; real nodes only. (WaterSim::updateGrid)
-__global__ void updateGridKernel(DeviceGrid g, Params P, real dt) {
+__global__ void updateGridKernel(DeviceGrid g, Params P, const StepState* st) {
   const int n = blockIdx.x * blockDim.x + threadIdx.x;
   if (n >= g.nodeCount()) return;
+  const real dt = st->dt;
   if (g.kinds[n] != gpu::Real) return;
   Node& node = g.nodes[n];
   if (node.m <= 0) return;
@@ -175,9 +235,10 @@ __global__ void prolongKernel(DeviceGrid g, int l) {
 
 // One thread per particle; gathers from the grid, no atomics. (WaterSim::gridToParticles)
 __global__ void gridToParticlesKernel(DeviceGrid g, Params P, gpu::Particle* particles,
-                                      int count, real dt) {
+                                      const StepState* st) {
   const int k = blockIdx.x * blockDim.x + threadIdx.x;
-  if (k >= count) return;
+  if (k >= st->count) return;
+  const real dt = st->dt;
   gpu::Particle p = particles[k];
   const ParticleStencil s = stencilFor(g, p);
   Vec2 vPic, dv;
@@ -205,15 +266,17 @@ __global__ void gridToParticlesKernel(DeviceGrid g, Params P, gpu::Particle* par
 // One thread per particle; a particle coarser than its leaf becomes 2x2 children tiling
 // its box. Child 0 takes slot k, the rest are appended with atomicAdd(count, 3). Children
 // still too coarse are split by the next pass. (WaterSim::splitParticles)
-__global__ void splitKernel(DeviceGrid g, gpu::Particle* particles, int count, int* deviceCount,
-                            int capacity) {
+__global__ void splitKernel(DeviceGrid g, gpu::Particle* particles, StepState* st, int capacity) {
   const int k = blockIdx.x * blockDim.x + threadIdx.x;
-  if (k >= count) return;
+  if (k >= st->passCount) return;
   const gpu::Particle p = particles[k];
   if (p.type >= g.leafLevelAt(p.x)) return;
 
-  const int slot = atomicAdd(deviceCount, 3);
-  if (slot + 3 > capacity) return;  // host sees the overflow and throws
+  const int slot = atomicAdd(&st->count, 3);
+  if (slot + 3 > capacity) {  // splitPrepKernel clamps the count; the host throws
+    st->overflow = 1;
+    return;
+  }
 
   gpu::Particle child = p;
   child.type++;
@@ -230,13 +293,21 @@ __global__ void splitKernel(DeviceGrid g, gpu::Particle* particles, int count, i
 constexpr unsigned long long kNoMerge = ~0ull;
 
 // Merge key: the particle's level-`type` cell, or kNoMerge if it is not finer than its
-// leaf. Same key as WaterSim::mergeParticles. Also seeds the ids and keep flags.
-__global__ void mergeKeysKernel(DeviceGrid g, const gpu::Particle* particles, int count,
-                                unsigned long long* keys, int* ids, unsigned char* keep) {
+// leaf. Same key as WaterSim::mergeParticles. Also seeds the ids and keep flags. Runs over
+// all capacity slots: dead slots get the no-merge key and keep = 0, so they sort to the
+// end and the selects drop them, and no particle count has to come back to the host.
+__global__ void mergeKeysKernel(DeviceGrid g, const gpu::Particle* particles, const StepState* st,
+                                int capacity, unsigned long long* keys, int* ids,
+                                unsigned char* keep) {
   const int k = blockIdx.x * blockDim.x + threadIdx.x;
-  if (k >= count) return;
-  const gpu::Particle& p = particles[k];
+  if (k >= capacity) return;
   ids[k] = k;
+  if (k >= st->count) {
+    keys[k] = kNoMerge;
+    keep[k] = 0;
+    return;
+  }
+  const gpu::Particle& p = particles[k];
   keep[k] = 1;
   if (p.type == 0 || p.type <= g.leafLevelAt(p.x)) {
     keys[k] = kNoMerge;
@@ -251,11 +322,11 @@ __global__ void mergeKeysKernel(DeviceGrid g, const gpu::Particle* particles, in
 // (the sort is stable), into one particle of the next coarser type. The merged particle
 // goes to merged[sorted position of its first member], keeping the CPU's key order.
 __global__ void mergeRunsKernel(const gpu::Particle* particles, const unsigned long long* runKeys,
-                                const int* runCounts, const int* runOffsets, const int* numRuns,
+                                const int* runCounts, const int* runOffsets, const StepState* st,
                                 const int* sortedIds, gpu::Particle* merged,
                                 unsigned char* mergedFlag, unsigned char* keep) {
   const int r = blockIdx.x * blockDim.x + threadIdx.x;
-  if (r >= *numRuns || runKeys[r] == kNoMerge) return;
+  if (r >= st->numRuns || runKeys[r] == kNoMerge) return;
   const int first = runOffsets[r];
   for (int s = first; s + 4 <= first + runCounts[r]; s += 4) {
     gpu::Particle m;
@@ -281,6 +352,43 @@ __global__ void mergeRunsKernel(const gpu::Particle* particles, const unsigned l
 }
 
 }  // namespace
+// Survivors (compacted into spare) then merged particles (compacted into mergedCompact)
+// back into the particle array, and the new count. Replaces the host's two count reads,
+// count upload and buffer swap; the particle buffer keeps its address, which a captured
+// graph needs.
+__global__ void finishMergeKernel(gpu::Particle* particles, const gpu::Particle* spare,
+                                  const gpu::Particle* mergedCompact, StepState* st,
+                                  int capacity) {
+  const int k = blockIdx.x * blockDim.x + threadIdx.x;
+  if (k >= capacity) return;
+  const int kept = st->kept, added = st->added;
+  if (k < kept) particles[k] = spare[k];
+  else if (k < kept + added) particles[k] = mergedCompact[k - kept];
+  if (k == 0) st->count = kept + added;
+}
+
+// Copies the live particles and the step state to a staging slot, for the async copy
+// to the host. Lets the next frame start while this frame's output is in flight.
+__global__ void snapshotKernel(const gpu::Particle* particles, const StepState* st,
+                               gpu::Particle* out, StepState* outState, int capacity) {
+  const int k = blockIdx.x * blockDim.x + threadIdx.x;
+  if (k >= capacity) return;
+  if (k < st->count) out[k] = particles[k];
+  if (k == 0) *outState = *st;
+}
+
+#if SA_GIMP_HAVE_CONDITIONAL_GRAPHS
+// Conditional-node setters. Each runs in the WHILE body, upstream of the node it controls
+// (or, for the loop, at the end of the body), as in the CUDA programming guide.
+__global__ void setMergeCondKernel(cudaGraphConditionalHandle handle, const StepState* st) {
+  cudaGraphSetConditional(handle, st->steps % kMergeInterval == 0 ? 1u : 0u);
+}
+
+__global__ void setLoopCondKernel(cudaGraphConditionalHandle handle, const StepState* st) {
+  cudaGraphSetConditional(handle, st->t < st->frameDt ? 1u : 0u);
+}
+#endif
+
 
 // ---------------------------------------------------------------------------
 // Grid upload
@@ -325,198 +433,403 @@ void freeGrid(DeviceGrid& g) {
 
 }  // namespace gpu
 
+
 // ---------------------------------------------------------------------------
 // GpuWaterSim
 
+namespace {
+
+#if SA_GIMP_HAVE_CONDITIONAL_GRAPHS
+// cudaGraphAddNode gained an edge-data argument in CUDA 13.
+void addNode(cudaGraphNode_t* node, cudaGraph_t graph, const cudaGraphNode_t* deps,
+             size_t numDeps, cudaGraphNodeParams* params) {
+#if CUDART_VERSION >= 13000
+  check(cudaGraphAddNode(node, graph, deps, nullptr, numDeps, params));
+#else
+  check(cudaGraphAddNode(node, graph, deps, numDeps, params));
+#endif
+}
+
+// Adds a conditional node with one body graph and returns the body.
+cudaGraph_t addConditional(cudaGraphNode_t* node, cudaGraph_t graph, const cudaGraphNode_t* deps,
+                           size_t numDeps, cudaGraphConditionalHandle handle,
+                           cudaGraphConditionalNodeType type) {
+  cudaGraphNodeParams params{};
+  params.type = cudaGraphNodeTypeConditional;
+  params.conditional.handle = handle;
+  params.conditional.type = type;
+  params.conditional.size = 1;
+  addNode(node, graph, deps, numDeps, &params);
+  return params.conditional.phGraph_out[0];
+}
+
+// One-thread kernel node calling a conditional setter.
+cudaGraphNode_t addSetterNode(cudaGraph_t graph, cudaGraphNode_t dep, void* func,
+                              cudaGraphConditionalHandle handle, StepState* state) {
+  void* args[] = {&handle, &state};
+  cudaKernelNodeParams params{};
+  params.func = func;
+  params.gridDim = dim3(1);
+  params.blockDim = dim3(1);
+  params.kernelParams = args;
+  cudaGraphNode_t node;
+  check(cudaGraphAddKernelNode(&node, graph, &dep, 1, &params));
+  return node;
+}
+#endif
+
+}  // namespace
+
 GpuWaterSim::GpuWaterSim(const AdaptiveGrid& grid, const WaterParams& params, real wallWidth,
-                         const std::vector<Particle>& particles)
-    : grid_(gpu::uploadGrid(grid)) {
+                         const std::vector<Particle>& particles, bool useGraph)
+    : grid_(gpu::uploadGrid(grid)), useGraph_(useGraph) {
   params_ = {params.density, params.bulkModulus, params.gamma, params.viscosity,
              {params.gravity.x, params.gravity.y}, params.flipRatio, params.cfl, wallWidth};
 
-  count_ = int(particles.size());
-  // Each split turns one particle into four, once per level below the coarsest.
-  capacity_ = std::max(1, count_ << (2 * (grid_.numLevels - 1)));
-  check(cudaMalloc(&particles_, size_t(capacity_) * sizeof(gpu::Particle)));
-  check(cudaMalloc(&deviceCount_, sizeof(int)));
-  check(cudaMalloc(&speeds_, size_t(capacity_) * sizeof(real)));
-  check(cudaMalloc(&maxSpeed_, sizeof(real)));
+  // Stable-dt constants (WaterSim::stableDt), computed once.
+  const real dx = grid_.dx(grid_.finestLeafLevel);
+  soundSpeed_ = std::sqrt(params_.bulkModulus * params_.gamma / params_.density);
+  cflDx_ = params_.cfl * dx;
+  dtVisc_ = 0.25 * params_.density * dx * dx / std::max<real>(params_.viscosity, 1e-12);
 
+  const int count = int(particles.size());
+  // Each split turns one particle into four, once per level below the coarsest.
+  capacity_ = std::max(1, count << (2 * (grid_.numLevels - 1)));
   const size_t n = capacity_;
-  check(cudaMalloc(&spare_, n * sizeof(gpu::Particle)));
-  check(cudaMalloc(&merged_, n * sizeof(gpu::Particle)));
+
+  check(cudaStreamCreateWithFlags(&stream_, cudaStreamNonBlocking));
+  check(cudaStreamCreateWithFlags(&copyStream_, cudaStreamNonBlocking));
+
+  check(cudaMalloc(&particles_, n * sizeof(gpu::Particle)));
+  check(cudaMalloc(&state_, sizeof(gpu::StepState)));
+  check(cudaMallocHost(&pinnedState_, sizeof(gpu::StepState)));
+  for (gpu::Particle** p : {&spare_, &merged_, &mergedCompact_})
+    check(cudaMalloc(p, n * sizeof(gpu::Particle)));
   for (unsigned long long** p : {&keys_, &sortedKeys_, &runKeys_})
     check(cudaMalloc(p, n * sizeof(unsigned long long)));
   for (int** p : {&ids_, &sortedIds_, &runCounts_, &runOffsets_})
     check(cudaMalloc(p, n * sizeof(int)));
   check(cudaMalloc(&keep_, n));
   check(cudaMalloc(&mergedFlag_, n));
-  check(cudaMalloc(&numRuns_, sizeof(int)));
-  check(cudaMalloc(&numSelected_, sizeof(int)));
 
-  // One scratch buffer, sized for the largest CUB call at full capacity.
+  for (int s = 0; s < kSlots; s++) {
+    check(cudaMalloc(&staging_[s], n * sizeof(gpu::Particle)));
+    check(cudaMalloc(&stagingState_[s], sizeof(gpu::StepState)));
+    check(cudaMallocHost(&hostParticles_[s], n * sizeof(gpu::Particle)));
+    check(cudaMallocHost(&hostState_[s], sizeof(gpu::StepState)));
+    check(cudaEventCreate(&frameStart_[s]));
+    check(cudaEventCreate(&frameEnd_[s]));
+    check(cudaEventCreateWithFlags(&snapshotReady_[s], cudaEventDisableTiming));
+    check(cudaEventCreateWithFlags(&copyDone_[s], cudaEventDisableTiming));
+  }
+
+  // One scratch buffer, sized for the largest CUB call at full capacity. Every merge
+  // call runs over capacity_ items, so these sizes are the ones used.
   size_t bytes = 0;
   auto grow = [&](cudaError_t error) { check(error); scratchBytes_ = std::max(scratchBytes_, bytes); };
-  grow(cub::DeviceReduce::Max(nullptr, bytes, speeds_, maxSpeed_, capacity_));
   grow(cub::DeviceRadixSort::SortPairs(nullptr, bytes, keys_, sortedKeys_, ids_, sortedIds_,
                                        capacity_));
   grow(cub::DeviceRunLengthEncode::Encode(nullptr, bytes, sortedKeys_, runKeys_, runCounts_,
-                                          numRuns_, capacity_));
+                                          &state_->numRuns, capacity_));
   grow(cub::DeviceScan::ExclusiveSum(nullptr, bytes, runCounts_, runOffsets_, capacity_));
-  grow(cub::DeviceSelect::Flagged(nullptr, bytes, particles_, keep_, spare_, numSelected_,
+  grow(cub::DeviceSelect::Flagged(nullptr, bytes, particles_, keep_, spare_, &state_->kept,
                                   capacity_));
   check(cudaMalloc(&scratch_, scratchBytes_));
 
-  check(cudaMemcpy(particles_, particles.data(), count_ * sizeof(gpu::Particle),
+  check(cudaMemcpy(particles_, particles.data(), count * sizeof(gpu::Particle),
                    cudaMemcpyHostToDevice));
-  check(cudaMemcpy(deviceCount_, &count_, sizeof(int), cudaMemcpyHostToDevice));
+  gpu::StepState initial;
+  initial.count = count;
+  check(cudaMemcpy(state_, &initial, sizeof(initial), cudaMemcpyHostToDevice));
+  // The uploads above go through the legacy default stream, which the non-blocking
+  // streams do not wait for.
+  check(cudaDeviceSynchronize());
+
+  if (useGraph_) {
+#if SA_GIMP_HAVE_CONDITIONAL_GRAPHS
+    try {
+      buildFrameGraph();
+    } catch (const std::exception& e) {
+      std::fprintf(stderr, "CUDA graph setup failed (%s); running in eager mode\n", e.what());
+      cudaGetLastError();  // clear the (non-sticky) error so later checks start clean
+      if (frameExec_) cudaGraphExecDestroy(frameExec_);
+      if (frameGraph_) cudaGraphDestroy(frameGraph_);
+      frameExec_ = nullptr;
+      frameGraph_ = nullptr;
+      useGraph_ = false;
+    }
+#else
+    std::fprintf(stderr, "built with CUDA %d.%d, conditional graph nodes need 12.4+; "
+                         "running in eager mode\n",
+                 CUDART_VERSION / 1000, CUDART_VERSION % 1000 / 10);
+    useGraph_ = false;
+#endif
+  }
 }
 
 GpuWaterSim::~GpuWaterSim() {
-  for (void* p : {(void*)spare_, (void*)merged_, (void*)keys_, (void*)sortedKeys_,
-                  (void*)runKeys_, (void*)ids_, (void*)sortedIds_, (void*)runCounts_,
-                  (void*)runOffsets_, (void*)keep_, (void*)mergedFlag_, (void*)numRuns_,
-                  (void*)numSelected_})
+  cudaStreamSynchronize(stream_);
+  cudaStreamSynchronize(copyStream_);
+  if (frameExec_) cudaGraphExecDestroy(frameExec_);
+  if (frameGraph_) cudaGraphDestroy(frameGraph_);
+  for (int s = 0; s < kSlots; s++) {
+    cudaFree(staging_[s]);
+    cudaFree(stagingState_[s]);
+    cudaFreeHost(hostParticles_[s]);
+    cudaFreeHost(hostState_[s]);
+    for (cudaEvent_t e : {frameStart_[s], frameEnd_[s], snapshotReady_[s], copyDone_[s]})
+      cudaEventDestroy(e);
+  }
+  for (void* p : {(void*)spare_, (void*)merged_, (void*)mergedCompact_, (void*)keys_,
+                  (void*)sortedKeys_, (void*)runKeys_, (void*)ids_, (void*)sortedIds_,
+                  (void*)runCounts_, (void*)runOffsets_, (void*)keep_, (void*)mergedFlag_,
+                  scratch_, (void*)state_, (void*)particles_})
     cudaFree(p);
-  cudaFree(scratch_);
-  cudaFree(maxSpeed_);
-  cudaFree(speeds_);
-  cudaFree(deviceCount_);
-  cudaFree(particles_);
+  cudaFreeHost(pinnedState_);
+  cudaStreamDestroy(copyStream_);
+  cudaStreamDestroy(stream_);
   gpu::freeGrid(grid_);
 }
 
-void GpuWaterSim::download(std::vector<Particle>& out) const {
-  out.resize(count_);
-  check(cudaMemcpy(out.data(), particles_, count_ * sizeof(gpu::Particle),
-                   cudaMemcpyDeviceToHost));
-}
-
-// Same formula as WaterSim::stableDt, with the max speed reduced on the GPU.
-real GpuWaterSim::stableDt() {
-  ScopedStage timed(timer_, Stage::StableDt);
-  real vmax = 0;
-  if (count_ > 0) {
-    speedsKernel<<<blocks(count_), kThreads>>>(particles_, count_, speeds_);
-    checkLaunch();
-    check(cub::DeviceReduce::Max(scratch_, scratchBytes_, speeds_, maxSpeed_, count_));
-    check(cudaMemcpy(&vmax, maxSpeed_, sizeof(real), cudaMemcpyDeviceToHost));
-  }
-  const real c = std::sqrt(params_.bulkModulus * params_.gamma / params_.density);
-  const real dx = grid_.dx(grid_.finestLeafLevel);
-  const real dtWave = params_.cfl * dx / (c + vmax);
-  const real dtVisc = 0.25 * params_.density * dx * dx / std::max<real>(params_.viscosity, 1e-12);
-  return std::min(dtWave, dtVisc);
-}
-
-void GpuWaterSim::advance(real frameDt) {
-  for (real t = 0; t < frameDt;) {
-    const real dt = std::min(stableDt(), frameDt - t);
-    step(dt);
-    t += dt;
-  }
-}
-
-// Same order as WaterSim::step.
-void GpuWaterSim::step(real dt) {
+// One substep, in the order of WaterSim::advance + WaterSim::step, all on stream_ and
+// with no host reads. Particle kernels are launched over capacity_ and return early past
+// the live count, which only the GPU knows.
+void GpuWaterSim::enqueueSubstep() {
+  const int pBlocks = blocks(capacity_);
   {
-    ScopedStage timed(timer_, Stage::ClearGrid);
-    check(cudaMemset(grid_.nodes, 0, grid_.nodeCount() * sizeof(Node)));
-  }
-  particlesToGrid();
-  restrictToReal();
-  updateGrid(dt);
-  prolongToGhosts();
-  gridToParticles(dt);
-
-  splitParticles();
-  if (++steps_ % kMergeInterval == 0) mergeParticles();
-}
-
-void GpuWaterSim::particlesToGrid() {
-  ScopedStage timed(timer_, Stage::ParticlesToGrid);
-  particlesToGridKernel<<<blocks(count_), kThreads>>>(grid_, params_, particles_, count_);
-  checkLaunch();
-}
-
-// Finest to coarsest, so ghosts receiving data from finer ghosts pass it on too.
-void GpuWaterSim::restrictToReal() {
-  ScopedStage timed(timer_, Stage::Restrict);
-  for (int l = grid_.finestLevel(); l > 0; l--) {
-    const int r = grid_.res(l) + 1;
-    restrictKernel<<<blocks(r * r), kThreads>>>(grid_, l);
+    ScopedStage timed(timer_, Stage::StableDt, stream_);
+    maxSpeedKernel<<<pBlocks, kThreads, 0, stream_>>>(particles_, state_);
+    checkLaunch();
+    computeDtKernel<<<1, 1, 0, stream_>>>(state_, soundSpeed_, cflDx_, dtVisc_);
     checkLaunch();
   }
-}
-
-void GpuWaterSim::updateGrid(real dt) {
-  ScopedStage timed(timer_, Stage::UpdateGrid);
-  updateGridKernel<<<blocks(grid_.nodeCount()), kThreads>>>(grid_, params_, dt);
-  checkLaunch();
-}
-
-// Coarsest to finest, so every ghost's parents are already known.
-void GpuWaterSim::prolongToGhosts() {
-  ScopedStage timed(timer_, Stage::Prolong);
-  for (int l = 1; l <= grid_.finestLevel(); l++) {
-    const int r = grid_.res(l) + 1;
-    prolongKernel<<<blocks(r * r), kThreads>>>(grid_, l);
+  {
+    ScopedStage timed(timer_, Stage::ClearGrid, stream_);
+    check(cudaMemsetAsync(grid_.nodes, 0, grid_.nodeCount() * sizeof(Node), stream_));
+  }
+  {
+    ScopedStage timed(timer_, Stage::ParticlesToGrid, stream_);
+    particlesToGridKernel<<<pBlocks, kThreads, 0, stream_>>>(grid_, params_, particles_, state_);
     checkLaunch();
   }
-}
-
-void GpuWaterSim::gridToParticles(real dt) {
-  ScopedStage timed(timer_, Stage::GridToParticles);
-  gridToParticlesKernel<<<blocks(count_), kThreads>>>(grid_, params_, particles_, count_, dt);
-  checkLaunch();
-}
-
-// Each pass splits every particle coarser than its leaf once; a particle can need up to
-// numLevels - 1 splits, so repeat until a pass splits nothing (the CPU re-examines
-// child 0 in place instead).
-void GpuWaterSim::splitParticles() {
-  ScopedStage timed(timer_, Stage::Split);
-  for (int pass = 0; pass < grid_.numLevels - 1; pass++) {
-    const int before = count_;
-    splitKernel<<<blocks(count_), kThreads>>>(grid_, particles_, count_, deviceCount_, capacity_);
+  {
+    // Finest to coarsest, so ghosts receiving data from finer ghosts pass it on too.
+    ScopedStage timed(timer_, Stage::Restrict, stream_);
+    for (int l = grid_.finestLevel(); l > 0; l--) {
+      const int r = grid_.res(l) + 1;
+      restrictKernel<<<blocks(r * r), kThreads, 0, stream_>>>(grid_, l);
+      checkLaunch();
+    }
+  }
+  {
+    ScopedStage timed(timer_, Stage::UpdateGrid, stream_);
+    updateGridKernel<<<blocks(grid_.nodeCount()), kThreads, 0, stream_>>>(grid_, params_, state_);
     checkLaunch();
-    check(cudaMemcpy(&count_, deviceCount_, sizeof(int), cudaMemcpyDeviceToHost));
-    if (count_ > capacity_) throw std::runtime_error("Particle capacity exceeded in split");
-    if (count_ == before) break;
+  }
+  {
+    // Coarsest to finest, so every ghost's parents are already known.
+    ScopedStage timed(timer_, Stage::Prolong, stream_);
+    for (int l = 1; l <= grid_.finestLevel(); l++) {
+      const int r = grid_.res(l) + 1;
+      prolongKernel<<<blocks(r * r), kThreads, 0, stream_>>>(grid_, l);
+      checkLaunch();
+    }
+  }
+  {
+    ScopedStage timed(timer_, Stage::GridToParticles, stream_);
+    gridToParticlesKernel<<<pBlocks, kThreads, 0, stream_>>>(grid_, params_, particles_, state_);
+    checkLaunch();
+  }
+  {
+    // A particle can need up to numLevels - 1 splits; always run that many passes (a
+    // pass with nothing to split is one cheap kernel) instead of asking the host whether
+    // the last pass added anything.
+    ScopedStage timed(timer_, Stage::Split, stream_);
+    for (int pass = 0; pass < grid_.numLevels - 1; pass++) {
+      splitPrepKernel<<<1, 1, 0, stream_>>>(state_, capacity_);
+      checkLaunch();
+      splitKernel<<<pBlocks, kThreads, 0, stream_>>>(grid_, particles_, state_, capacity_);
+      checkLaunch();
+    }
+    splitPrepKernel<<<1, 1, 0, stream_>>>(state_, capacity_);  // clamp after the last pass
+    checkLaunch();
+    stepEndKernel<<<1, 1, 0, stream_>>>(state_);
+    checkLaunch();
   }
 }
 
 // Particles finer than their leaf merge four at a time into one coarser particle.
 // (WaterSim::mergeParticles) Groups are found by sorting on the cell key; the sort is
 // stable and merged particles are appended in key order, so the resulting particle
-// array has the same order as the CPU's.
-void GpuWaterSim::mergeParticles() {
-  if (count_ == 0) return;
-  ScopedStage timed(timer_, Stage::Merge);
-  const int n = count_;
-  mergeKeysKernel<<<blocks(n), kThreads>>>(grid_, particles_, n, keys_, ids_, keep_);
+// array has the same order as the CPU's. Every pass covers capacity_ slots and the
+// counts stay in StepState, so nothing comes back to the host.
+void GpuWaterSim::enqueueMerge() {
+  ScopedStage timed(timer_, Stage::Merge, stream_);
+  const int n = capacity_;
+  mergeKeysKernel<<<blocks(n), kThreads, 0, stream_>>>(grid_, particles_, state_, n, keys_, ids_,
+                                                       keep_);
   checkLaunch();
   check(cub::DeviceRadixSort::SortPairs(scratch_, scratchBytes_, keys_, sortedKeys_, ids_,
-                                        sortedIds_, n));
+                                        sortedIds_, n, 0, int(sizeof(unsigned long long) * 8),
+                                        stream_));
   check(cub::DeviceRunLengthEncode::Encode(scratch_, scratchBytes_, sortedKeys_, runKeys_,
-                                           runCounts_, numRuns_, n));
-  check(cub::DeviceScan::ExclusiveSum(scratch_, scratchBytes_, runCounts_, runOffsets_, n));
+                                           runCounts_, &state_->numRuns, n, stream_));
+  check(cub::DeviceScan::ExclusiveSum(scratch_, scratchBytes_, runCounts_, runOffsets_, n,
+                                      stream_));
 
-  check(cudaMemset(mergedFlag_, 0, n));
-  mergeRunsKernel<<<blocks(n), kThreads>>>(particles_, runKeys_, runCounts_, runOffsets_,
-                                           numRuns_, sortedIds_, merged_, mergedFlag_, keep_);
+  check(cudaMemsetAsync(mergedFlag_, 0, n, stream_));
+  mergeRunsKernel<<<blocks(n), kThreads, 0, stream_>>>(particles_, runKeys_, runCounts_,
+                                                       runOffsets_, state_, sortedIds_, merged_,
+                                                       mergedFlag_, keep_);
   checkLaunch();
 
-  // Survivors first, then the merged particles.
-  int kept = 0, added = 0;
+  // Survivors and merged particles are compacted separately, then joined in place.
   check(cub::DeviceSelect::Flagged(scratch_, scratchBytes_, particles_, keep_, spare_,
-                                   numSelected_, n));
-  check(cudaMemcpy(&kept, numSelected_, sizeof(int), cudaMemcpyDeviceToHost));
-  check(cub::DeviceSelect::Flagged(scratch_, scratchBytes_, merged_, mergedFlag_, spare_ + kept,
-                                   numSelected_, n));
-  check(cudaMemcpy(&added, numSelected_, sizeof(int), cudaMemcpyDeviceToHost));
+                                   &state_->kept, n, stream_));
+  check(cub::DeviceSelect::Flagged(scratch_, scratchBytes_, merged_, mergedFlag_, mergedCompact_,
+                                   &state_->added, n, stream_));
+  finishMergeKernel<<<blocks(n), kThreads, 0, stream_>>>(particles_, spare_, mergedCompact_,
+                                                         state_, n);
+  checkLaunch();
+}
 
-  std::swap(particles_, spare_);
-  count_ = kept + added;
-  check(cudaMemcpy(deviceCount_, &count_, sizeof(int), cudaMemcpyHostToDevice));
+// The frame graph:
+//
+//   top:   WHILE (t < frameDt)                       handle created with default 1
+//   body:    [substep]  -> setMergeCond -> IF (steps % 20 == 0) -> setLoopCond
+//   IF body:   [merge]
+//
+// [substep] and [merge] are captured from enqueueSubstep / enqueueMerge into child
+// graphs. The setters are kernel nodes directly in the body, upstream of the node whose
+// condition they set (the loop condition is set at the end of the body), which is the
+// pattern the CUDA programming guide documents. beginFrameKernel runs before the graph.
+void GpuWaterSim::buildFrameGraph() {
+#if SA_GIMP_HAVE_CONDITIONAL_GRAPHS
+  // The timer's events cannot go into a graph.
+  const bool timing = timer_.enabled();
+  timer_.setEnabled(false);
+  struct Restore {
+    gpu::StageTimer& t;
+    bool on;
+    ~Restore() { t.setEnabled(on); }
+  } restore{timer_, timing};
+
+  auto capture = [&](auto&& enqueue) {
+    cudaGraph_t g = nullptr;
+    check(cudaStreamBeginCapture(stream_, cudaStreamCaptureModeRelaxed));
+    try {
+      enqueue();
+    } catch (...) {
+      cudaStreamEndCapture(stream_, &g);
+      if (g) cudaGraphDestroy(g);
+      throw;
+    }
+    check(cudaStreamEndCapture(stream_, &g));
+    return g;
+  };
+
+  check(cudaGraphCreate(&frameGraph_, 0));
+
+  cudaGraphConditionalHandle loopHandle;
+  check(cudaGraphConditionalHandleCreate(&loopHandle, frameGraph_, 1, cudaGraphCondAssignDefault));
+  cudaGraphNode_t loopNode;
+  cudaGraph_t body = addConditional(&loopNode, frameGraph_, nullptr, 0, loopHandle,
+                                    cudaGraphCondTypeWhile);
+
+  cudaGraph_t substep = capture([&] { enqueueSubstep(); });
+  cudaGraphNode_t substepNode;
+  check(cudaGraphAddChildGraphNode(&substepNode, body, nullptr, 0, substep));
+  check(cudaGraphDestroy(substep));  // the child node holds a copy
+
+  cudaGraphConditionalHandle mergeHandle;
+  check(cudaGraphConditionalHandleCreate(&mergeHandle, body, 0, 0));
+  cudaGraphNode_t setMerge =
+      addSetterNode(body, substepNode, (void*)setMergeCondKernel, mergeHandle, state_);
+  cudaGraphNode_t mergeNode;
+  cudaGraph_t mergeBody =
+      addConditional(&mergeNode, body, &setMerge, 1, mergeHandle, cudaGraphCondTypeIf);
+
+  cudaGraph_t merge = capture([&] { enqueueMerge(); });
+  cudaGraphNode_t mergeChild;
+  check(cudaGraphAddChildGraphNode(&mergeChild, mergeBody, nullptr, 0, merge));
+  check(cudaGraphDestroy(merge));
+
+  addSetterNode(body, mergeNode, (void*)setLoopCondKernel, loopHandle, state_);
+
+  check(cudaGraphInstantiate(&frameExec_, frameGraph_, 0));
+  check(cudaGraphUpload(frameExec_, stream_));
+  check(cudaStreamSynchronize(stream_));
+#endif
+}
+
+// Eager mode: the same substep work, launched directly. The host reads the step state
+// back once per substep to know when the frame is over, and counts steps itself to
+// decide when to merge. Stage timing works here.
+void GpuWaterSim::runFrameEager(real frameDt) {
+  beginFrameKernel<<<1, 1, 0, stream_>>>(state_, frameDt);
+  checkLaunch();
+  do {
+    enqueueSubstep();
+    if (++hostSteps_ % kMergeInterval == 0) enqueueMerge();
+    check(cudaMemcpyAsync(pinnedState_, state_, sizeof(gpu::StepState), cudaMemcpyDeviceToHost,
+                          stream_));
+    check(cudaStreamSynchronize(stream_));
+  } while (pinnedState_->t < pinnedState_->frameDt);
+}
+
+void GpuWaterSim::enqueueFrame(real frameDt) {
+  if (enqueued_ - collected_ >= kSlots)
+    throw std::logic_error("enqueueFrame: collect a frame before queueing another");
+  const int slot = enqueued_ % kSlots;
+
+  check(cudaEventRecord(frameStart_[slot], stream_));
+  if (useGraph_) {
+    beginFrameKernel<<<1, 1, 0, stream_>>>(state_, frameDt);
+    checkLaunch();
+    check(cudaGraphLaunch(frameExec_, stream_));
+  } else {
+    runFrameEager(frameDt);
+  }
+  check(cudaEventRecord(frameEnd_[slot], stream_));
+  enqueueSnapshot(slot);
+  enqueued_++;
+}
+
+// Snapshot on stream_, then the device-to-host copy on copyStream_, which overlaps the
+// next frame's substeps on stream_. The copy is capacity_-sized because the host does
+// not know the count until the copy lands. The slot is free: the frame that last used it
+// has been collected, and collectFrame waited for its copy.
+void GpuWaterSim::enqueueSnapshot(int slot) {
+  snapshotKernel<<<blocks(capacity_), kThreads, 0, stream_>>>(particles_, state_, staging_[slot],
+                                                              stagingState_[slot], capacity_);
+  checkLaunch();
+  check(cudaEventRecord(snapshotReady_[slot], stream_));
+  check(cudaStreamWaitEvent(copyStream_, snapshotReady_[slot], 0));
+  check(cudaMemcpyAsync(hostParticles_[slot], staging_[slot],
+                        size_t(capacity_) * sizeof(gpu::Particle), cudaMemcpyDeviceToHost,
+                        copyStream_));
+  check(cudaMemcpyAsync(hostState_[slot], stagingState_[slot], sizeof(gpu::StepState),
+                        cudaMemcpyDeviceToHost, copyStream_));
+  check(cudaEventRecord(copyDone_[slot], copyStream_));
+}
+
+GpuWaterSim::FrameOutput GpuWaterSim::collectFrame() {
+  if (collected_ == enqueued_) throw std::logic_error("collectFrame: no frame queued");
+  const int slot = collected_ % kSlots;
+  {
+    ScopedStage timed(timer_, Stage::Download);
+    check(cudaEventSynchronize(copyDone_[slot]));
+  }
+  float ms = 0;
+  check(cudaEventElapsedTime(&ms, frameStart_[slot], frameEnd_[slot]));
+  const gpu::StepState& st = *hostState_[slot];
+  if (st.overflow) throw std::runtime_error("Particle capacity exceeded in split");
+  collected_++;
+
+  FrameOutput out;
+  out.steps = st.steps;
+  out.count = st.count;
+  out.gpuMs = ms;
+  out.particles = reinterpret_cast<const Particle*>(hostParticles_[slot]);
+  return out;
 }
