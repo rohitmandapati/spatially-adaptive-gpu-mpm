@@ -4,6 +4,8 @@
 # Usage: scripts/build.sh            (from any directory)
 # Env:   BUILD_TYPE   CMake build type (default Release)
 #        CUDA_MODULE  module to load if nvcc is not on PATH (default cuda)
+# Rerun under bash if started with `sh script` (dash has no pipefail or arrays).
+if [ -z "${BASH_VERSION:-}" ]; then exec bash "$0" "$@"; fi
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
