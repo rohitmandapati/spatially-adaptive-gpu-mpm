@@ -1,86 +1,60 @@
 # GPU Adaptive GIMP Water
 
-CUDA port of `cpu_sims/sa_gimp_water_2d`, with the same scene, parameters and frame
-output. It builds the grid and seeds the particles with the CPU code, so both sims
-start from the same state. Uses `double`, like the CPU version.
+FP64 CUDA implementation of `cpu_sims/sa_gimp_water_2d`, using the same initial
+particles, grid, scene and parameters.
 
-## Build (on the login node, no GPU needed)
+## Build and run on GB10
+
+From this directory (compilation does not need a GPU):
 
 ```sh
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_ARCHITECTURES=121
 cmake --build build -j
-```
-
-## Run (on a GPU node)
-
-```sh
-srun -p v100 --gres=gpu:1 --time=0:05:00 ./build/sa_gimp_water -n 60
+srun -N 1 --gpus-per-node=1 --time=0:05:00 ./build/sa_gimp_water -n 60
 python3 make_apng.py frames_adaptive gpu_adaptive.png 60
 ```
 
 | Flag | Meaning |
 |---|---|
-| `-n N` | frames to simulate (default 300) |
-| `--mode adaptive\|coarse\|fine` | same modes as the CPU sim |
-| `--out DIR` | frame directory (default `frames_<mode>`); must be on shared storage, not `/tmp` |
-| `--no-render` | skip writing frames |
-| `--compare` | also step the CPU sim and print its stats each frame |
+| `-n N` | Number of frames (default 300) |
+| `--mode adaptive\|coarse\|fine` | Grid mode |
+| `--base-res N` | Coarsest cells per side (default 64) |
+| `--out DIR` | Frame directory (default `frames_<mode>`); use shared storage on the cluster |
+| `--no-render` | Skip frame images |
+| `--csv FILE` | Save per-frame timings |
+| `--profile` | Add instrumented phase timings |
+| `--compare` | Also run the CPU simulation |
+| `--no-tiling` | Use direct global-atomic P2G |
+| `--no-sort` | Disable periodic particle sorting |
+| `--no-fused-dt` | Run maximum-speed reduction separately |
+| `--no-graph` | Use eager kernel launches |
+| `--frame-graph` | Capture the whole frame loop (experimental, CUDA 13+) |
 
-## Files
+## Optimizations
 
-| File | Contents |
-|---|---|
-| `main.cu` | arguments, scene setup, frame loop, stats |
-| `water_sim.cuh/.cu` | `GpuWaterSim` and its kernels |
-| `device_grid.cuh` | adaptive grid on the GPU (per-level node arrays, node kinds, leaf levels) |
-| `gimp.cuh` | GIMP weights (device copy of the CPU `gimp.h`) |
-| `gpu_types.cuh` | device `Vec2`, `Mat2`, `Particle`, `Node`, `Params` |
-| `scene.h` | scene constants and obstacle; keep in sync with the CPU `main.cpp` |
-| `render.cpp` | same frame image as the CPU `render.cpp` |
+- Particle and grid SoA store each scalar field contiguously.
+- Warp P2G combines contributions from lanes with matching stencils before global atomics.
+- Compact G2P uses scalar stencil weights, with full-support fallback for wide stencils.
+- P2G uses 128 threads per block; G2P also computes the maximum speed for the next time step.
+- Particles are sorted by level and Morton cell order every 10 substeps.
+- CUDA graphs capture each substep, including split/merge and sorting.
 
-## SoA and transfer optimization
+CMake defaults: `MPM_COMPACT_G2P=ON`, `MPM_P2G_THREADS=128`, `MPM_GRID_LAYOUT=SOA`.
+Use `-DMPM_GRID_LAYOUT=AOS` for the grid layout control. Direct `nvcc` builds also
+default to grid SoA; `-DMPM_GRID_SOA=0` selects AoS.
 
-Particles use separate scalar arrays, converted to host records at upload/download.
-P2G groups warp lanes with matching stencils and sums contributions before global atomics.
-G2P uses compact scalar stencil weights while preserving full support and FP64 arithmetic.
-The tested defaults are `MPM_COMPACT_G2P=ON` and `MPM_P2G_THREADS=128`.
-Use `--no-tiling` to select the original global-atomic P2G kernel.
+## Performance
 
-## Grid SoA and CUDA graphs
-
-The default combines particle SoA, warp P2G, compact G2P, 128-thread P2G, fused
-maximum-speed reduction, Morton sorting, full-substep graphs and grid-node SoA.
-Set `-DMPM_GRID_LAYOUT=AOS` for the original grid layout.
-Direct `nvcc` builds also default to grid SoA; use `-DMPM_GRID_SOA=0` to select AoS.
-
-The [GB10 integration benchmark](benchmarks/frame-grid/README.md) measures
-43.4 ms/frame with grid SoA, versus 46.8 for the preceding combined solver.
-Jacob’s full-frame GPU loop is available with `--frame-graph` (CUDA 13+); combining
-it with grid SoA measures 43.5 ms/frame. Full-frame mode adds no clear speedup on
-this case and stays opt-in because of an unresolved CUB/conditional-graph
-synccheck report, documented with a standalone reproducer.
-
-`--no-graph` selects eager execution. `--no-fused-dt` disables fused speed reduction.
-The [previous full-substep](benchmarks/full-step-graph/README.md) and
-[grid-only](benchmarks/hari-integration/README.md) experiments are retained.
+On spark1, adaptive base 64 takes **43.4 ms/frame**, down from 46.8 before grid SoA.
+These are medians of three 40-frame trials, excluding the first five frames,
+downloads and rendering. [Measurements and validation](benchmarks/frame-grid/README.md).
 
 ![Cumulative performance](benchmarks/frame-grid/grid.svg)
 
-## Earlier SoA / transfer benchmark
+Jacob’s optional full-frame loop measures 43.5 ms/frame with grid SoA, with no clear
+speedup in this scene. It remains opt-in: `synccheck` reports divergent warps in CUB
+inside conditional graphs. The benchmark directory includes a standalone reproducer.
 
-Measured on spark1 and spark2 (NVIDIA GB10), three trials of 40 frames.
-The first five frames are excluded. Times cover synchronized stepping; downloads and rendering are excluded.
-
-![Performance](benchmarks/performance.svg)
-
-| Node | Base | Upstream (ms/frame) | This branch (ms/frame) | Speedup |
-|---|---:|---:|---:|---:|
-| spark1 | 64 | 65.094 | 54.323 | 1.198× |
-| spark1 | 128 | 444.163 | 378.367 | 1.174× |
-| spark2 | 64 | 65.131 | 54.624 | 1.192× |
-| spark2 | 128 | 447.983 | 377.795 | 1.186× |
-
-Tested revision: `938f7fb41a50`; upstream: `6298d71`. Error bars show the trial range.
-This branch includes compact G2P and 128-thread P2G in addition to SoA and warp aggregation.
-
-[Results and raw CSVs](benchmarks/) · regenerate with `python benchmarks/plot.py` (requires matplotlib).
+Earlier results: [SoA and transfers](benchmarks/README.md),
+[Hari’s fused reduction and grid graphs](benchmarks/hari-integration/README.md),
+[full-substep graphs](benchmarks/full-step-graph/README.md).

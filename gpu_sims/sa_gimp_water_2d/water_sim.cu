@@ -45,7 +45,6 @@ using gpu::Stencil1D;
 using gpu::Vec2;
 using gpu::real;
 
-// ---------------------------------------------------------------------------
 // Device helpers
 
 __device__ real boxSize(const DeviceGrid& g, const gpu::Particle& p) { return 0.5 * g.dx(p.type); }
@@ -67,9 +66,6 @@ __device__ ParticleStencil stencilFor(const DeviceGrid& g, const gpu::Particle& 
 __device__ real pressure(const Params& P, real J) {
   return fmax(0.0, P.bulkModulus * (pow(J, -P.gamma) - 1));
 }
-
-// ---------------------------------------------------------------------------
-// Kernels, one per CPU loop; each names the CPU function it ports.
 
 // Level-(l-1) nodes embedding a level-l node along one axis, with bilinear weights.
 // (parents1D in adaptive_grid.cpp)
@@ -401,9 +397,8 @@ __global__ void gridToParticlesKernel(DeviceGrid g, Params P, gpu::ParticleSoA p
   }
 }
 
-// One thread per particle; a particle coarser than its leaf becomes 2x2 children tiling
-// its box. Child 0 takes slot k, the rest are appended with atomicAdd(count, 3). Children
-// still too coarse are split by the next pass. (WaterSim::splitParticles)
+// Split into 2x2 children: reuse slot k for child 0 and append the other three.
+// Further refinement happens on the next pass.
 __global__ void splitKernel(DeviceGrid g, gpu::ParticleSoA particles, int count, int* deviceCount,
                             int capacity, const int* passCount = nullptr) {
   if (passCount) count = min(*passCount, capacity);
@@ -437,9 +432,7 @@ __device__ unsigned int spreadBits(unsigned int v) {
   return v;
 }
 
-// Sort key: size class in the high bits, Z-order of the particle's finest-level cell
-// below. Particles of one class are contiguous, and within a class neighbours in memory
-// are neighbours in space, so a warp touches few grid nodes and one stencil level.
+// Sort by size class, then Morton cell order, to keep warp stencil accesses local.
 __global__ void sortKeysKernel(DeviceGrid g, gpu::ParticleSoA particles, int count,
                                unsigned long long* keys, int* ids, const int* liveCount = nullptr) {
   const int k = blockIdx.x * blockDim.x + threadIdx.x;
@@ -653,7 +646,6 @@ void downloadParticles(const gpu::ParticleSoA& device, std::vector<::Particle>& 
 
 }  // namespace
 
-// ---------------------------------------------------------------------------
 // Grid upload
 
 namespace gpu {
@@ -706,7 +698,6 @@ void freeGrid(DeviceGrid& g) {
 
 }  // namespace gpu
 
-// ---------------------------------------------------------------------------
 // GpuWaterSim
 
 GpuWaterSim::GpuWaterSim(const AdaptiveGrid& grid, const WaterParams& params, real wallWidth,
@@ -1152,9 +1143,6 @@ void GpuWaterSim::gridToParticles(real dt) {
   checkLaunch();
 }
 
-// Each pass splits every particle coarser than its leaf once; a particle can need up to
-// numLevels - 1 splits, so repeat until a pass splits nothing (the CPU re-examines
-// child 0 in place instead).
 void GpuWaterSim::fetchScalars() {
   if (!fusedDt_) {
     check(cudaMemcpy(&count_, deviceCount_, sizeof(int), cudaMemcpyDeviceToHost));
@@ -1167,6 +1155,7 @@ void GpuWaterSim::fetchScalars() {
   vmaxValid_ = true;  // Splitting copies velocities; it does not change their maximum.
 }
 
+// Repeat until no particle needs refinement (at most numLevels - 1 passes).
 void GpuWaterSim::splitParticles() {
   if (count_ == 0) return;
   if (grid_.numLevels <= 1 && fusedDt_) fetchScalars();
@@ -1180,10 +1169,8 @@ void GpuWaterSim::splitParticles() {
   }
 }
 
-// Particles finer than their leaf merge four at a time into one coarser particle.
-// (WaterSim::mergeParticles) Groups are found by sorting on the cell key; the sort is
-// stable and merged particles are appended in key order, so the resulting particle
-// array has the same order as the CPU's.
+// Merge groups of four using a stable cell-key sort. Append in key order to
+// preserve the CPU particle ordering.
 void GpuWaterSim::mergeParticles() {
   if (count_ == 0) return;
   const int n = count_;

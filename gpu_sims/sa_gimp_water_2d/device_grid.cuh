@@ -1,14 +1,6 @@
 #pragma once
-// The adaptive grid on the GPU: the same stack of uniform per-level grids as
-// AdaptiveGrid, with every level's nodes in one buffer. Passed to kernels by value.
-//
-// Node storage is chosen at compile time (MPM_GRID_LAYOUT, see kernel_options.cmake):
-//   AOS (reference): one gpu::Node record per node, `nodes[n]`.
-//   SOA:             one contiguous array per scalar field (m, mv.x, mv.y, f.x, f.y,
-//                    v.x, v.y, vNew.x, vNew.y), all in one allocation so a single memset
-//                    clears the grid. Field k starts at fields + k * stride.
-// Either way a node is addressed by the same flat index n = index(l, i, j), and kernels
-// touch only the fields of the phase they implement, through the accessors below.
+// Per-level adaptive grids in one allocation. SoA fields have `stride` entries;
+// MPM_GRID_LAYOUT=AOS selects interleaved nodes instead.
 #include "gpu_types.cuh"
 
 #ifndef MPM_GRID_SOA
@@ -55,9 +47,6 @@ struct DeviceGrid {
   size_t storageBytes() const { return size_t(nodeCount()) * sizeof(Node); }
 #endif
 
-  // --- Field accessors (flat node index n). Reads and writes are per phase:
-  // P2G/restriction add m, mv, f; the grid update reads m, mv, f and writes v, vNew;
-  // prolongation and G2P read v, vNew.
 #if MPM_GRID_SOA
   __device__ real* field(int k) const { return fields + size_t(k) * stride; }
   __device__ real mass(int n) const { return field(kFieldM)[n]; }
@@ -122,8 +111,6 @@ struct DeviceGrid {
   }
 };
 
-// Copies the grid structure (levels, node kinds, leaf levels) to the GPU and allocates
-// the node storage.
 DeviceGrid uploadGrid(const AdaptiveGrid& grid);
 void freeGrid(DeviceGrid& grid);
 

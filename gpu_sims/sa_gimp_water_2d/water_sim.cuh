@@ -13,7 +13,6 @@ struct FrameState { real t, duration; int steps, sortInterval, error; };
 
 class GpuWaterSim {
  public:
-  // Starts from the CPU sim's particles so both runs begin in the same state.
   GpuWaterSim(const AdaptiveGrid& grid, const WaterParams& params, real wallWidth,
               const std::vector<Particle>& particles);
   ~GpuWaterSim();
@@ -23,11 +22,11 @@ class GpuWaterSim {
   void advance(real frameDt);  // substeps up to frameDt
   void step(real dt);
 
-  void download(std::vector<Particle>& out) const;  // particles to host
+  void download(std::vector<Particle>& out) const;
   int count() const { return count_; }
   int capacity() const { return capacity_; }
   int steps() const { return steps_; }
-  // Per-phase GPU timing (CUDA events) for the profile plot; off by default.
+  // Optional per-phase GPU timing.
   enum Phase { kStableDt, kClearGrid, kP2G, kRestrict, kUpdateGrid, kProlong, kG2P, kSplit,
                kMerge, kSort, kGridGraph, kNumPhases };
   static const char* phaseName(int p);

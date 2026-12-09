@@ -17,10 +17,8 @@ the five configurations below were rerun together.
 | + Rohit grid SoA, substep graph | 43.392 | 43.392, 43.672, 43.253 |
 | Both additions together | 43.530 | 43.530, 43.455, 43.640 |
 
-Grid SoA provides the measurable improvement. Full-frame capture does not improve
-this case beyond trial variation. Both additions together reduce frame time by
-7.1% versus the previous combined solver and reach 22.8× the earlier CPU reference.
-Grid SoA with substep graphs is slightly faster in these medians.
+Grid SoA reduces frame time; full-frame capture adds no clear gain. Both together
+are 7.1% faster than the previous combined solver and 22.8× the CPU reference.
 
 ![Cumulative performance](grid.svg)
 
@@ -49,15 +47,12 @@ stencils, partial warps, sorting, empty-state handling, graph/option transitions
 captured profiling checks. The matrix covers adaptive/coarse/fine × graph on/off ×
 fusion on/off (24 configurations, 60 frames each), plus base-32 adaptive/no-sort.
 `memcheck` passes with full-frame graphs; `synccheck` passes with substep graphs.
-The synccheck runs explicitly set `MPM_TEST_NO_FRAME=1`; they do not establish a
-clean synchronization check for conditional graphs.
+Substep synccheck runs use `MPM_TEST_NO_FRAME=1`.
 
 Full-frame `synccheck` reports divergent-warp errors inside CUB reduction/sort
 kernels. The included standalone `cub_conditional_repro.cu` reproduces the sort
 report without our simulator: identical CUB sorting in an ordinary graph passes,
-while a conditional graph fails under synccheck. The unresolved CUDA/CUB–checker
-interaction is why full-frame mode remains experimental and opt-in. Functional
-agreement and memcheck do not substitute for a clean synccheck result.
+while a conditional graph fails under synccheck. This remains unresolved, so full-frame mode is experimental and opt-in.
 
 ```sh
 nvcc -O2 -lineinfo -arch=sm_121 cub_conditional_repro.cu -o cub_conditional_repro
