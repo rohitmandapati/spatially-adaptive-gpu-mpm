@@ -46,19 +46,24 @@ G2P uses compact scalar stencil weights while preserving full support and FP64 a
 The tested defaults are `MPM_COMPACT_G2P=ON` and `MPM_P2G_THREADS=128`.
 Use `--no-tiling` to select the original global-atomic P2G kernel.
 
-## Fused reduction and CUDA graphs
+## Grid SoA and CUDA graphs
 
-G2P reduces the maximum particle speed while velocities are in registers. Full-step
-CUDA graphs capture transfers, grid passes, splitting, periodic merging and sorting,
-and scalar transfers. Intermediate particle counts stay on the GPU; the host reads
-the count and maximum speed once per substep to choose the next CFL time step.
-`--no-fused-dt` and `--no-graph` disable fusion and graph replay independently.
+The default combines particle SoA, warp P2G, compact G2P, 128-thread P2G, fused
+maximum-speed reduction, Morton sorting, full-substep graphs and grid-node SoA.
+Set `-DMPM_GRID_LAYOUT=AOS` for the original grid layout.
 
-The [full-step benchmark](benchmarks/full-step-graph/README.md) measures 46.5 ms/frame,
-8.5% less time than grid-only capture (50.8 ms/frame). The earlier
-[grid-only experiment](benchmarks/hari-integration/README.md) is retained separately.
+The [GB10 integration benchmark](benchmarks/frame-grid/README.md) measures
+43.4 ms/frame with grid SoA, versus 46.8 for the preceding combined solver.
+Jacob’s full-frame GPU loop is available with `--frame-graph` (CUDA 13+); combining
+it with grid SoA measures 43.5 ms/frame. Full-frame mode adds no clear speedup on
+this case and stays opt-in because of an unresolved CUB/conditional-graph
+synccheck report, documented with a standalone reproducer.
 
-![Cumulative performance](benchmarks/full-step-graph/cumulative.svg)
+`--no-graph` selects eager execution. `--no-fused-dt` disables fused speed reduction.
+The [previous full-substep](benchmarks/full-step-graph/README.md) and
+[grid-only](benchmarks/hari-integration/README.md) experiments are retained.
+
+![Cumulative performance](benchmarks/frame-grid/grid.svg)
 
 ## Earlier SoA / transfer benchmark
 

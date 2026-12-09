@@ -1,0 +1,14 @@
+========= COMPUTE-SANITIZER
+========= Barrier error detected. Divergent thread(s) in warp.
+=========     at cub::_V_300304_SM_1210::detail::radix_sort::AgentRadixSortHistogram<cub::_V_300304_SM_1210::AgentRadixSortHistogramPolicy<(int)128, (int)16, (int)1, void, (int)8>, (bool)0, unsigned long long, unsigned int, cub::_V_300304_SM_1210::detail::identity_decomposer_t>::Init()+0xa70 in agent_radix_sort_histogram.cuh:190
+=========     by thread (96,0,0) in block (0,0,0)
+=========         Device Frame: cub::_V_300304_SM_1210::detail::radix_sort::AgentRadixSortHistogram<cub::_V_300304_SM_1210::AgentRadixSortHistogramPolicy<(int)128, (int)16, (int)1, void, (int)8>, (bool)0, unsigned long long, unsigned int, cub::_V_300304_SM_1210::detail::identity_decomposer_t>::Process()+0x140 in agent_radix_sort_histogram.cuh:266
+=========         Device Frame: void cub::_V_300304_SM_1210::detail::radix_sort::DeviceRadixSortHistogramKernel<cub::_V_300304_SM_1210::detail::radix_sort::policy_selector_from_types<unsigned long long, int, unsigned int>, (cub::_V_300304_SM_1210::SortOrder)0, unsigned long long, unsigned int, cub::_V_300304_SM_1210::detail::identity_decomposer_t>(T4 *, const T3 *, T4, int, int, T5)+0x10 in kernel_radix_sort.cuh:468
+=========     Saved host backtrace up to driver entry point at kernel launch time
+=========         Host Frame: cudaGraphLaunch [0x7ce9b] in cub_conditional_repro
+=========         Host Frame: main [0xc527] in cub_conditional_repro
+========= 
+cudaStreamSynchronize(stream): unspecified launch failure
+========= Target application returned an error
+========= ERROR SUMMARY: 51424 errors
+========= ERROR SUMMARY: 51423 errors were not printed. Use --print-limit option to adjust the number of printed errors
