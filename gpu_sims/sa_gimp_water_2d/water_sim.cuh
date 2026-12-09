@@ -39,7 +39,7 @@ class GpuWaterSim {
  private:
   template <class F> void timed(Phase phase, F&& f);
   void releaseResources() noexcept;
-  struct DeviceScalars { int count; int pad; unsigned long long maxSpeedBits; };
+  struct DeviceScalars { int count; int overflow; unsigned long long maxSpeedBits; };
   real maxSpeedSlow();
   void fetchScalars();
   real stableDt();
@@ -47,7 +47,8 @@ class GpuWaterSim {
   void restrictToReal(cudaStream_t stream = nullptr);
   void updateGrid(real dt, cudaStream_t stream = nullptr);
   void prolongToGhosts(cudaStream_t stream = nullptr);
-  void gridSegmentGraph(real dt);
+  void stepGraph(real dt);
+  void clearGraphs() noexcept;
   void gridToParticles(real dt);
   void splitParticles();
   void mergeParticles();
@@ -73,7 +74,12 @@ class GpuWaterSim {
   real* dtDevice_ = nullptr;
   real* dtHost_ = nullptr;
   cudaStream_t graphStream_ = nullptr;
-  cudaGraphExec_t graphExec_ = nullptr;
+  struct StepGraph { cudaGraphExec_t exec = nullptr; std::vector<PhaseEvents> events; };
+  std::array<StepGraph, 4> stepGraphs_{};
+  std::array<double, kNumPhases> graphProfileMs_{};
+  bool graphTiling_ = true, graphFused_ = true, graphProfile_ = false;
+  int *passCount_ = nullptr, *keptCount_ = nullptr;
+  DeviceScalars* scalarsHost_ = nullptr;
 
   real* speeds_ = nullptr;  // per-particle |v|, reduced in stableDt
   real* maxSpeed_ = nullptr;
