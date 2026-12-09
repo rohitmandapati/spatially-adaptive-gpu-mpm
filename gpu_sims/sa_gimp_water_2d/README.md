@@ -33,11 +33,14 @@ python3 make_apng.py frames_adaptive gpu_adaptive.png 60
 ## Known limitations
 
 **The sim blows up at `--base-res 128` and above (CPU and GPU alike).** Results in the
-report are at the default resolution, 64, which almost always runs 300 frames cleanly:
-the CPU run is deterministic and clean, and 1 of about 20 GPU runs hit the same blow-up
-at res 64 (one run of the original binary: frame 142 took 80345 steps and the particle
-count fell from ~23k to ~9k). Parallel atomics make the GPU's summation order, and so
-whether it triggers, vary from run to run.
+report are at the default resolution, 64, which usually runs 300 frames cleanly: the CPU
+run is deterministic and clean, but about 5 of 60 GPU runs at res 64 hit the same blow-up
+(for example one run of the original binary where frame 142 took 80345 steps and the
+particle count fell from ~23k to ~9k; one cumulative-chain run that ended at 71948 steps
+and 2888 particles; and 2 of 3 baseline sort-on runs in the sort comparison that never
+finished a frame within 120 s). Parallel atomics make the GPU's summation order, and so
+whether it triggers, vary from run to run. Benchmarks here report the median of the
+valid trials and say how many were valid.
 
 - `dt` is the simulated time one step advances. Each frame is 1/60 s, split into steps
   whose size is set by the fastest particle (CFL):
@@ -69,16 +72,25 @@ whether it triggers, vary from run to run.
 V100's 6 MB L2 and the step is dominated by fixed per-step costs, so there is little for
 the sort to win back. At res 128 (~100k particles, with the mass cutoff above) it was ~1.3%
 slower per step: 0.649 vs 0.641 ms over frames 0-54, consistent over 10 runs
-(`plotting/sa_gimp_scaling/sort_res128.csv`). These sort numbers predate the SoA layout; with
-SoA the sort costs more (about 20% in an early merged build), and no benchmark here times the
-builds with the sort turned off. Frames 0-54 are compared because some
+(`plotting/sa_gimp_scaling/sort_res128.csv`). These sort numbers predate the SoA layout. Frames 0-54 are compared because some
 sort-off runs stalled after that.
+
+**On the presented code the sort costs more** (V100, 300 frames, 3 trials each;
+`plotting/sa_gimp_sort300/trials.csv`, `plot_sort300.py`). Only `--no-sort` differs between
+on and off. Substep-graph build (the deck's best stage): 35.6 ms/frame with the sort, 29.5
+without, so the sort is +20.9%; without it that stage is about 53x the CPU over 300 frames
+instead of 44x. Original GPU baseline: 38.9 vs 36.9 ms/frame (+5.6%), but only 1 of its 3
+sort-on trials finished (the others hit the stall above), so treat that one as a single
+sample. The cumulative benchmark and the deck keep the sort on.
 
 **Per-step overhead dominates at the default scene.** From `--profile` over 300 frames on the original port (pre-SoA):
 P2G 19%, G2P 17%, grid passes (clear, restrict, update, prolong) ~33%, `stable_dt` 10%,
 split + merge ~14%, gaps between kernels ~6%. The grid passes and syncs cost the same
 every frame regardless of particle count; the grid is only ~87k nodes, so those kernels
 are short and likely launch/latency-bound (inferred, not traced with `nsys`).
+In a profile of the substep-graph build (`plotting/sa_gimp_profile300/best_stage/`; profile mode
+runs the grid phases eagerly), the host-sync phase `stable_dt` falls from 4.28 to 0.36 ms/frame
+against the baseline (the fused max speed), while P2G rises from 8.9 to 13.0 ms (warp tiling).
 
 **CPU and GPU agree closely but not bit-for-bit.** Same grid, seed, formulas, constants
 and `double` precision. Particle counts are identical through frame 10, then drift from
