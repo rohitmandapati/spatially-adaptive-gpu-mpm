@@ -47,7 +47,7 @@ for yi, k in zip(y, keys):
 ax.set_yticks(y, labels, color=INK)
 ax.set_xlabel("ms per frame (average over 300 frames)", color=INK2)
 ax.set_title("Where the time goes · V100 · profiled runs", color=INK, loc="left")
-ax.legend(frameon=False, loc="lower right")
+ax.legend(frameon=False, loc="upper right")
 for side in ("top", "right"):
     ax.spines[side].set_visible(False)
 for side in ("left", "bottom"):
