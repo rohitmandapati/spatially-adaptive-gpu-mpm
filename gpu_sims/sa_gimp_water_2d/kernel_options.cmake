@@ -7,7 +7,7 @@ if(NOT MPM_P2G_THREADS MATCHES "^(128|256)$")
     message(FATAL_ERROR "MPM_P2G_THREADS must be 128 or 256")
 endif()
 
-set(MPM_GRID_LAYOUT "AOS" CACHE STRING "Grid node layout (AOS or SOA)")
+set(MPM_GRID_LAYOUT "SOA" CACHE STRING "Grid node layout (AOS or SOA)")
 set_property(CACHE MPM_GRID_LAYOUT PROPERTY STRINGS AOS SOA)
 if(NOT MPM_GRID_LAYOUT MATCHES "^(AOS|SOA)$")
     message(FATAL_ERROR "MPM_GRID_LAYOUT must be AOS or SOA")

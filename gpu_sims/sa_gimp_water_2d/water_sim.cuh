@@ -80,7 +80,7 @@ class GpuWaterSim {
   int sortInterval_ = 10;  // steps between spatial sorts of the particle array
 
   bool tiling_ = true;
-  bool useGraph_ = true, useFrameGraph_ = true;
+  bool useGraph_ = true, useFrameGraph_ = false;
   cudaGraphExec_t frameExec_ = nullptr;
   gpu::FrameState *frameState_ = nullptr, *frameHost_ = nullptr;
   unsigned long long* phaseStarts_ = nullptr;
