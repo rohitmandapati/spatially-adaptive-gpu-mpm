@@ -14,6 +14,8 @@
 #        NAME         output name in timing/ (default sa_gimp_nsys)
 #        CUDA_MODULE  module to load if nsys is not on PATH (default cuda)
 #        EXTRA_ARGS   extra sa_gimp_water flags, e.g. "--timing"
+# Rerun under bash if started with `sh script` (dash has no pipefail or arrays).
+if [ -z "${BASH_VERSION:-}" ]; then exec bash "$0" "$@"; fi
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
