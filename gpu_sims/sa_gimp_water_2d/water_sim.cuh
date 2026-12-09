@@ -30,12 +30,17 @@ class GpuWaterSim {
   void enableProfile(bool on) { profile_ = on; }
   // Sums and clears the phase times (ms) recorded since the last call; syncs the device.
   std::array<double, kNumPhases> takeProfile();
+  void setFusedDt(bool on) { fusedDt_ = on; vmaxValid_ = false; }
+  void checkFusedDt(bool on) { checkFusedDt_ = on; }
   void setTiling(bool on) { tiling_ = on; }
   void setSortInterval(int steps) { sortInterval_ = steps; }  // 0 disables the spatial sort
 
  private:
   template <class F> void timed(Phase phase, F&& f);
   void releaseResources() noexcept;
+  struct DeviceScalars { int count; int pad; unsigned long long maxSpeedBits; };
+  real maxSpeedSlow();
+  void fetchScalars();
   real stableDt();
   void particlesToGrid();
   void restrictToReal();
@@ -53,6 +58,9 @@ class GpuWaterSim {
   int count_ = 0, capacity_ = 0;
   int steps_ = 0;
   bool profile_ = false;
+  bool fusedDt_ = true, checkFusedDt_ = false, vmaxValid_ = false;
+  real vmaxCache_ = 0;
+  unsigned long long* maxSpeedBits_ = nullptr;
   struct PhaseEvents { Phase phase; cudaEvent_t begin, end; };
   std::vector<PhaseEvents> events_;  // grown on demand and reused; first usedEvents_ are live
   size_t usedEvents_ = 0;

@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <cstring>
 #include "gimp.cuh"
 
 // Defaults for direct nvcc builds.
@@ -93,8 +94,9 @@ __global__ void speedsKernel(gpu::ParticleSoA particles, int count, real* speeds
 
 // One thread per particle; scatter m, mv, f with atomicAdd. (WaterSim::particlesToGrid)
 __global__ void particlesToGridKernel(DeviceGrid g, Params P, gpu::ParticleSoA particles,
-                                      int count) {
+                                      int count, unsigned long long* maxSpeedBits) {
   const int k = blockIdx.x * blockDim.x + threadIdx.x;
+  if (k == 0) *maxSpeedBits = 0;
   if (k >= count) return;
   const gpu::Particle p = particles.load(k);
   const ParticleStencil s = stencilFor(g, p);
@@ -198,8 +200,9 @@ __device__ __forceinline__ WeightPair scalarGimpWeight(real c, real L, real dx, 
 }
 
 __global__ void warpParticlesToGridKernel(DeviceGrid g, Params P,
-                                          gpu::ParticleSoA particles, int count) {
+                                          gpu::ParticleSoA particles, int count, unsigned long long* maxSpeedBits) {
   const int k = blockIdx.x * blockDim.x + threadIdx.x;
+  if (k == 0) *maxSpeedBits = 0;
   if (k >= count) return;
   const gpu::Particle p = particles.load(k);
   const CompactStencil s = compactStencilFor(g, p);
@@ -332,9 +335,10 @@ __device__ __forceinline__ void gatherG2PNode(const DeviceGrid& g, int level, in
 
 // One thread per particle; gathers from the grid, no atomics. (WaterSim::gridToParticles)
 __global__ void gridToParticlesKernel(DeviceGrid g, Params P, gpu::ParticleSoA particles,
-                                      int count, real dt) {
+                                      int count, real dt, unsigned long long* maxSpeedBits, bool fusedDt) {
   const int k = blockIdx.x * blockDim.x + threadIdx.x;
-  if (k >= count) return;
+  real speed = 0;
+  if (k < count) {
   gpu::Particle p = particles.load(k);
 #if MPM_COMPACT_G2P
   const CompactStencil s = compactStencilFor(g, p);
@@ -393,6 +397,15 @@ __global__ void gridToParticlesKernel(DeviceGrid g, Params P, gpu::ParticleSoA p
   p.x.x = fmin(fmax(p.x.x, margin), 1 - margin);
   p.x.y = fmin(fmax(p.x.y, margin), 1 - margin);
   particles.storeDynamic(k, p);
+  if (fusedDt) speed = hypot(p.v.x, p.v.y);
+  }
+  // Inactive tail lanes participate with zero, so the whole warp can reduce.
+  if (fusedDt) {
+    for (int offset = 16; offset > 0; offset >>= 1)
+      speed = fmax(speed, __shfl_down_sync(0xffffffffu, speed, offset));
+    if ((threadIdx.x & 31) == 0)
+      atomicMax(maxSpeedBits, (unsigned long long)__double_as_longlong(speed));
+  }
 }
 
 // One thread per particle; a particle coarser than its leaf becomes 2x2 children tiling
@@ -638,7 +651,8 @@ GpuWaterSim::GpuWaterSim(const AdaptiveGrid& grid, const WaterParams& params, re
     count_ = int(particles.size());
     capacity_ = std::max(1, int(particles.size() * multiplier));
     particles_ = allocateParticles(capacity_);
-    check(cudaMalloc(&deviceCount_, sizeof(int)));
+    check(cudaMalloc(&deviceCount_, sizeof(DeviceScalars)));
+    maxSpeedBits_ = &reinterpret_cast<DeviceScalars*>(deviceCount_)->maxSpeedBits;
     check(cudaMalloc(&speeds_, size_t(capacity_) * sizeof(real)));
     check(cudaMalloc(&maxSpeed_, sizeof(real)));
 
@@ -734,7 +748,7 @@ std::array<double, GpuWaterSim::kNumPhases> GpuWaterSim::takeProfile() {
   return ms;
 }
 
-real GpuWaterSim::stableDt() {
+real GpuWaterSim::maxSpeedSlow() {
   real vmax = 0;
   if (count_ > 0) {
     speedsKernel<<<blocks(count_), kThreads>>>(particles_, count_, speeds_);
@@ -742,6 +756,13 @@ real GpuWaterSim::stableDt() {
     check(cub::DeviceReduce::Max(scratch_, scratchBytes_, speeds_, maxSpeed_, count_));
     check(cudaMemcpy(&vmax, maxSpeed_, sizeof(real), cudaMemcpyDeviceToHost));
   }
+  return vmax;
+}
+
+real GpuWaterSim::stableDt() {
+  const real vmax = fusedDt_ && vmaxValid_ ? vmaxCache_ : maxSpeedSlow();
+  if (checkFusedDt_ && fusedDt_ && vmaxValid_ && maxSpeedSlow() != vmax)
+    throw std::runtime_error("Fused max speed does not match the independent reduction");
   const real c = std::sqrt(params_.bulkModulus * params_.gamma / params_.density);
   const real dx = grid_.dx(grid_.finestLeafLevel);
   const real dtWave = params_.cfl * dx / (c + vmax);
@@ -769,16 +790,19 @@ void GpuWaterSim::step(real dt) {
   timed(kG2P, [&] { gridToParticles(dt); });
 
   timed(kSplit, [&] { splitParticles(); });
-  if (++steps_ % kMergeInterval == 0) timed(kMerge, [&] { mergeParticles(); });
+  if (++steps_ % kMergeInterval == 0) {
+    timed(kMerge, [&] { mergeParticles(); });
+    vmaxValid_ = false;  // Merging averages velocities and can change the maximum.
+  }
   if (sortInterval_ > 0 && steps_ % sortInterval_ == 0) timed(kSort, [&] { sortParticles(); });
 }
 
 void GpuWaterSim::particlesToGrid() {
   if (count_ == 0) return;
   if (tiling_)
-    warpParticlesToGridKernel<<<p2gBlocks(count_), kP2GThreads>>>(grid_, params_, particles_, count_);
+    warpParticlesToGridKernel<<<p2gBlocks(count_), kP2GThreads>>>(grid_, params_, particles_, count_, maxSpeedBits_);
   else
-    particlesToGridKernel<<<p2gBlocks(count_), kP2GThreads>>>(grid_, params_, particles_, count_);
+    particlesToGridKernel<<<p2gBlocks(count_), kP2GThreads>>>(grid_, params_, particles_, count_, maxSpeedBits_);
   checkLaunch();
 }
 
@@ -807,20 +831,33 @@ void GpuWaterSim::prolongToGhosts() {
 
 void GpuWaterSim::gridToParticles(real dt) {
   if (count_ == 0) return;
-  gridToParticlesKernel<<<blocks(count_), kThreads>>>(grid_, params_, particles_, count_, dt);
+  gridToParticlesKernel<<<blocks(count_), kThreads>>>(grid_, params_, particles_, count_, dt, maxSpeedBits_, fusedDt_);
   checkLaunch();
 }
 
 // Each pass splits every particle coarser than its leaf once; a particle can need up to
 // numLevels - 1 splits, so repeat until a pass splits nothing (the CPU re-examines
 // child 0 in place instead).
+void GpuWaterSim::fetchScalars() {
+  if (!fusedDt_) {
+    check(cudaMemcpy(&count_, deviceCount_, sizeof(int), cudaMemcpyDeviceToHost));
+    return;
+  }
+  DeviceScalars s;
+  check(cudaMemcpy(&s, deviceCount_, sizeof(s), cudaMemcpyDeviceToHost));
+  count_ = s.count;
+  std::memcpy(&vmaxCache_, &s.maxSpeedBits, sizeof(vmaxCache_));
+  vmaxValid_ = true;  // Splitting copies velocities; it does not change their maximum.
+}
+
 void GpuWaterSim::splitParticles() {
   if (count_ == 0) return;
+  if (grid_.numLevels <= 1 && fusedDt_) fetchScalars();
   for (int pass = 0; pass < grid_.numLevels - 1; pass++) {
     const int before = count_;
     splitKernel<<<blocks(count_), kThreads>>>(grid_, particles_, count_, deviceCount_, capacity_);
     checkLaunch();
-    check(cudaMemcpy(&count_, deviceCount_, sizeof(int), cudaMemcpyDeviceToHost));
+    fetchScalars();
     if (count_ > capacity_) throw std::runtime_error("Particle capacity exceeded in split");
     if (count_ == before) break;
   }
