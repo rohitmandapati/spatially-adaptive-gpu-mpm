@@ -1,0 +1,573 @@
+memcheck-frame.log
+PASS graph transitions: flags, profiling, sort/merge scheduling, empty state
+PASS adaptive CPU comparison: 40 fixed steps, max_abs=1.66533453694e-16, max_tolerance_fraction=5.55111512313e-07
+PASS synthetic split 1->16, merge 4->1, sort every step
+PASS layout roundtrip: cases=15, fields=12, max_count=257, exact_bits=1
+PASS layout sort permutation: cases=12, fields=12, max_count=257, max_abs=2.77555756156e-17
+PASS layout mixed compaction: input=273, survivors=261, merged=3, output=264, max_abs=6.93889390391e-18
+PASS layout regression suite: checks=3
+PASS wide stencil CPU comparison: levels=5, particles=1, support=10x10, steps=2, sort=off, max_abs=6.77626357803e-21
+PASS direct/tiled: 1617 stressed interface particles, 6 steps, max_abs=3.33066907388e-15
+PASS focused direct/tiled: particles=1, order=forward, stencil_layouts=1, transfer_levels=1, steps=3, sort=off, max_abs=0
+PASS focused direct/tiled: particles=1, order=reverse, stencil_layouts=1, transfer_levels=1, steps=3, sort=off, max_abs=0
+PASS focused direct/tiled: particles=7, order=forward, stencil_layouts=3, transfer_levels=1, steps=3, sort=off, max_abs=4.16333634234e-17
+PASS focused direct/tiled: particles=7, order=reverse, stencil_layouts=3, transfer_levels=1, steps=3, sort=off, max_abs=2.77555756156e-17
+PASS focused direct/tiled: particles=31, order=forward, stencil_layouts=5, transfer_levels=2, steps=3, sort=off, max_abs=2.49800180541e-16
+PASS focused direct/tiled: particles=31, order=reverse, stencil_layouts=5, transfer_levels=2, steps=3, sort=off, max_abs=2.77555756156e-16
+PASS focused direct/tiled: particles=32, order=forward, stencil_layouts=5, transfer_levels=2, steps=3, sort=off, max_abs=2.49800180541e-16
+PASS focused direct/tiled: particles=32, order=reverse, stencil_layouts=5, transfer_levels=2, steps=3, sort=off, max_abs=2.77555756156e-16
+PASS focused direct/tiled: particles=33, order=forward, stencil_layouts=5, transfer_levels=2, steps=3, sort=off, max_abs=2.49800180541e-16
+PASS focused direct/tiled: particles=33, order=reverse, stencil_layouts=5, transfer_levels=2, steps=3, sort=off, max_abs=2.77555756156e-16
+PASS focused direct/tiled: particles=63, order=forward, stencil_layouts=5, transfer_levels=2, steps=3, sort=off, max_abs=1.94289029309e-16
+PASS focused direct/tiled: particles=63, order=reverse, stencil_layouts=5, transfer_levels=2, steps=3, sort=off, max_abs=9.36750677027e-17
+PASS focused direct/tiled: particles=65, order=forward, stencil_layouts=5, transfer_levels=2, steps=3, sort=off, max_abs=2.01227923213e-16
+PASS focused direct/tiled: particles=65, order=reverse, stencil_layouts=5, transfer_levels=2, steps=3, sort=off, max_abs=1.11022302463e-16
+PASS focused warp matrix: 14 cases, max_abs=2.77555756156e-16
+PASS dense direct/tiled: particles=3, shared_stencils=1, steps=3, sort=off, max_abs=0
+PASS dense direct/tiled: particles=5, shared_stencils=1, steps=3, sort=off, max_abs=4.29242416351e-17
+PASS dense direct/tiled: particles=17, shared_stencils=1, steps=3, sort=off, max_abs=2.60208521397e-17
+PASS dense direct/tiled: particles=31, shared_stencils=1, steps=3, sort=off, max_abs=2.94902990916e-17
+PASS dense direct/tiled: particles=32, shared_stencils=1, steps=3, sort=off, max_abs=2.94902990916e-17
+PASS dense direct/tiled: particles=33, shared_stencils=1, steps=3, sort=off, max_abs=3.29597460436e-17
+PASS dense warp matrix: 6 cases, max_abs=4.29242416351e-17
+PASS adaptive invariants: frames=1, steps=38, sort_interval=10, tiling=default, peak_particles=200, growth_frames=0, decrease_frames=0
+========= ERROR SUMMARY: 0 errors
+
+memcheck-substep.log
+PASS graph transitions: flags, profiling, sort/merge scheduling, empty state
+PASS adaptive CPU comparison: 40 fixed steps, max_abs=1.66533453694e-16, max_tolerance_fraction=5.55111512313e-07
+PASS synthetic split 1->16, merge 4->1, sort every step
+PASS layout roundtrip: cases=15, fields=12, max_count=257, exact_bits=1
+PASS layout sort permutation: cases=12, fields=12, max_count=257, max_abs=2.77555756156e-17
+PASS layout mixed compaction: input=273, survivors=261, merged=3, output=264, max_abs=6.93889390391e-18
+PASS layout regression suite: checks=3
+PASS wide stencil CPU comparison: levels=5, particles=1, support=10x10, steps=2, sort=off, max_abs=1.01643953935e-19
+PASS direct/tiled: 1617 stressed interface particles, 6 steps, max_abs=2.88657986403e-15
+PASS focused direct/tiled: particles=1, order=forward, stencil_layouts=1, transfer_levels=1, steps=3, sort=off, max_abs=0
+PASS focused direct/tiled: particles=1, order=reverse, stencil_layouts=1, transfer_levels=1, steps=3, sort=off, max_abs=0
+PASS focused direct/tiled: particles=7, order=forward, stencil_layouts=3, transfer_levels=1, steps=3, sort=off, max_abs=4.16333634234e-17
+PASS focused direct/tiled: particles=7, order=reverse, stencil_layouts=3, transfer_levels=1, steps=3, sort=off, max_abs=2.77555756156e-17
+PASS focused direct/tiled: particles=31, order=forward, stencil_layouts=5, transfer_levels=2, steps=3, sort=off, max_abs=2.49800180541e-16
+PASS focused direct/tiled: particles=31, order=reverse, stencil_layouts=5, transfer_levels=2, steps=3, sort=off, max_abs=2.77555756156e-16
+PASS focused direct/tiled: particles=32, order=forward, stencil_layouts=5, transfer_levels=2, steps=3, sort=off, max_abs=2.49800180541e-16
+PASS focused direct/tiled: particles=32, order=reverse, stencil_layouts=5, transfer_levels=2, steps=3, sort=off, max_abs=2.77555756156e-16
+PASS focused direct/tiled: particles=33, order=forward, stencil_layouts=5, transfer_levels=2, steps=3, sort=off, max_abs=2.49800180541e-16
+PASS focused direct/tiled: particles=33, order=reverse, stencil_layouts=5, transfer_levels=2, steps=3, sort=off, max_abs=2.77555756156e-16
+PASS focused direct/tiled: particles=63, order=forward, stencil_layouts=5, transfer_levels=2, steps=3, sort=off, max_abs=6.24500451352e-17
+PASS focused direct/tiled: particles=63, order=reverse, stencil_layouts=5, transfer_levels=2, steps=3, sort=off, max_abs=9.36750677027e-17
+PASS focused direct/tiled: particles=65, order=forward, stencil_layouts=5, transfer_levels=2, steps=3, sort=off, max_abs=2.48770188477e-16
+PASS focused direct/tiled: particles=65, order=reverse, stencil_layouts=5, transfer_levels=2, steps=3, sort=off, max_abs=1.87350135405e-16
+PASS focused warp matrix: 14 cases, max_abs=2.77555756156e-16
+PASS dense direct/tiled: particles=3, shared_stencils=1, steps=3, sort=off, max_abs=0
+PASS dense direct/tiled: particles=5, shared_stencils=1, steps=3, sort=off, max_abs=4.29242416351e-17
+PASS dense direct/tiled: particles=17, shared_stencils=1, steps=3, sort=off, max_abs=2.60208521397e-17
+PASS dense direct/tiled: particles=31, shared_stencils=1, steps=3, sort=off, max_abs=2.94902990916e-17
+PASS dense direct/tiled: particles=32, shared_stencils=1, steps=3, sort=off, max_abs=2.94902990916e-17
+PASS dense direct/tiled: particles=33, shared_stencils=1, steps=3, sort=off, max_abs=3.29597460436e-17
+PASS dense warp matrix: 6 cases, max_abs=4.29242416351e-17
+PASS adaptive invariants: frames=1, steps=38, sort_interval=10, tiling=default, peak_particles=200, growth_frames=0, decrease_frames=0
+========= ERROR SUMMARY: 0 errors
+
+synccheck-substep.log
+PASS graph transitions: flags, profiling, sort/merge scheduling, empty state
+PASS adaptive CPU comparison: 40 fixed steps, max_abs=1.11022302463e-16, max_tolerance_fraction=3.70074341542e-07
+PASS synthetic split 1->16, merge 4->1, sort every step
+PASS layout roundtrip: cases=15, fields=12, max_count=257, exact_bits=1
+PASS layout sort permutation: cases=12, fields=12, max_count=257, max_abs=6.59194920871e-17
+PASS layout mixed compaction: input=273, survivors=261, merged=3, output=264, max_abs=1.73472347598e-18
+PASS layout regression suite: checks=3
+PASS wide stencil CPU comparison: levels=5, particles=1, support=10x10, steps=2, sort=off, max_abs=2.71050542483e-20
+PASS direct/tiled: 1617 stressed interface particles, 6 steps, max_abs=3.10862446895e-15
+PASS focused direct/tiled: particles=1, order=forward, stencil_layouts=1, transfer_levels=1, steps=3, sort=off, max_abs=0
+PASS focused direct/tiled: particles=1, order=reverse, stencil_layouts=1, transfer_levels=1, steps=3, sort=off, max_abs=0
+PASS focused direct/tiled: particles=7, order=forward, stencil_layouts=3, transfer_levels=1, steps=3, sort=off, max_abs=4.16333634234e-17
+PASS focused direct/tiled: particles=7, order=reverse, stencil_layouts=3, transfer_levels=1, steps=3, sort=off, max_abs=2.77555756156e-17
+PASS focused direct/tiled: particles=31, order=forward, stencil_layouts=5, transfer_levels=2, steps=3, sort=off, max_abs=3.33066907388e-16
+PASS focused direct/tiled: particles=31, order=reverse, stencil_layouts=5, transfer_levels=2, steps=3, sort=off, max_abs=2.77555756156e-16
+PASS focused direct/tiled: particles=32, order=forward, stencil_layouts=5, transfer_levels=2, steps=3, sort=off, max_abs=2.49800180541e-16
+PASS focused direct/tiled: particles=32, order=reverse, stencil_layouts=5, transfer_levels=2, steps=3, sort=off, max_abs=2.77555756156e-16
+PASS focused direct/tiled: particles=33, order=forward, stencil_layouts=5, transfer_levels=2, steps=3, sort=off, max_abs=2.49800180541e-16
+PASS focused direct/tiled: particles=33, order=reverse, stencil_layouts=5, transfer_levels=2, steps=3, sort=off, max_abs=2.77555756156e-16
+PASS focused direct/tiled: particles=63, order=forward, stencil_layouts=5, transfer_levels=2, steps=3, sort=off, max_abs=9.02056207508e-17
+PASS focused direct/tiled: particles=63, order=reverse, stencil_layouts=5, transfer_levels=2, steps=3, sort=off, max_abs=7.6327832943e-17
+PASS focused direct/tiled: particles=65, order=forward, stencil_layouts=5, transfer_levels=2, steps=3, sort=off, max_abs=1.66533453694e-16
+PASS focused direct/tiled: particles=65, order=reverse, stencil_layouts=5, transfer_levels=2, steps=3, sort=off, max_abs=1.38777878078e-16
+PASS focused warp matrix: 14 cases, max_abs=3.33066907388e-16
+PASS dense direct/tiled: particles=3, shared_stencils=1, steps=3, sort=off, max_abs=0
+PASS dense direct/tiled: particles=5, shared_stencils=1, steps=3, sort=off, max_abs=4.29242416351e-17
+PASS dense direct/tiled: particles=17, shared_stencils=1, steps=3, sort=off, max_abs=2.60208521397e-17
+PASS dense direct/tiled: particles=31, shared_stencils=1, steps=3, sort=off, max_abs=2.94902990916e-17
+PASS dense direct/tiled: particles=32, shared_stencils=1, steps=3, sort=off, max_abs=2.94902990916e-17
+PASS dense direct/tiled: particles=33, shared_stencils=1, steps=3, sort=off, max_abs=3.29597460436e-17
+PASS dense warp matrix: 6 cases, max_abs=4.29242416351e-17
+PASS adaptive invariants: frames=1, steps=38, sort_interval=10, tiling=default, peak_particles=200, growth_frames=0, decrease_frames=0
+========= ERROR SUMMARY: 0 errors
+
+validate-adaptive-eager.log
+PASS graph transitions: flags, profiling, sort/merge scheduling, empty state
+PASS adaptive CPU comparison: 40 fixed steps, max_abs=1.11022302463e-16, max_tolerance_fraction=3.70074341542e-07
+PASS synthetic split 1->16, merge 4->1, sort every step
+PASS layout roundtrip: cases=15, fields=12, max_count=257, exact_bits=1
+PASS layout sort permutation: cases=12, fields=12, max_count=257, max_abs=3.46944695195e-17
+PASS layout mixed compaction: input=273, survivors=261, merged=3, output=264, max_abs=6.93889390391e-18
+PASS layout regression suite: checks=3
+PASS wide stencil CPU comparison: levels=5, particles=1, support=10x10, steps=2, sort=off, max_abs=2.71050542483e-20
+PASS direct/tiled: 1617 stressed interface particles, 6 steps, max_abs=3.10862446895e-15
+PASS focused direct/tiled: particles=1, order=forward, stencil_layouts=1, transfer_levels=1, steps=3, sort=off, max_abs=0
+PASS focused direct/tiled: particles=1, order=reverse, stencil_layouts=1, transfer_levels=1, steps=3, sort=off, max_abs=0
+PASS focused direct/tiled: particles=7, order=forward, stencil_layouts=3, transfer_levels=1, steps=3, sort=off, max_abs=4.16333634234e-17
+PASS focused direct/tiled: particles=7, order=reverse, stencil_layouts=3, transfer_levels=1, steps=3, sort=off, max_abs=2.77555756156e-17
+PASS focused direct/tiled: particles=31, order=forward, stencil_layouts=5, transfer_levels=2, steps=3, sort=off, max_abs=2.49800180541e-16
+PASS focused direct/tiled: particles=31, order=reverse, stencil_layouts=5, transfer_levels=2, steps=3, sort=off, max_abs=2.77555756156e-16
+PASS focused direct/tiled: particles=32, order=forward, stencil_layouts=5, transfer_levels=2, steps=3, sort=off, max_abs=2.49800180541e-16
+PASS focused direct/tiled: particles=32, order=reverse, stencil_layouts=5, transfer_levels=2, steps=3, sort=off, max_abs=2.77555756156e-16
+PASS focused direct/tiled: particles=33, order=forward, stencil_layouts=5, transfer_levels=2, steps=3, sort=off, max_abs=2.49800180541e-16
+PASS focused direct/tiled: particles=33, order=reverse, stencil_layouts=5, transfer_levels=2, steps=3, sort=off, max_abs=2.77555756156e-16
+PASS focused direct/tiled: particles=63, order=forward, stencil_layouts=5, transfer_levels=2, steps=3, sort=off, max_abs=1.38777878078e-16
+PASS focused direct/tiled: particles=63, order=reverse, stencil_layouts=5, transfer_levels=2, steps=3, sort=off, max_abs=1.11022302463e-16
+PASS focused direct/tiled: particles=65, order=forward, stencil_layouts=5, transfer_levels=2, steps=3, sort=off, max_abs=2.98372437868e-16
+PASS focused direct/tiled: particles=65, order=reverse, stencil_layouts=5, transfer_levels=2, steps=3, sort=off, max_abs=2.42346290605e-16
+PASS focused warp matrix: 14 cases, max_abs=2.98372437868e-16
+PASS dense direct/tiled: particles=3, shared_stencils=1, steps=3, sort=off, max_abs=0
+PASS dense direct/tiled: particles=5, shared_stencils=1, steps=3, sort=off, max_abs=4.29242416351e-17
+PASS dense direct/tiled: particles=17, shared_stencils=1, steps=3, sort=off, max_abs=2.60208521397e-17
+PASS dense direct/tiled: particles=31, shared_stencils=1, steps=3, sort=off, max_abs=2.94902990916e-17
+PASS dense direct/tiled: particles=32, shared_stencils=1, steps=3, sort=off, max_abs=2.94902990916e-17
+PASS dense direct/tiled: particles=33, shared_stencils=1, steps=3, sort=off, max_abs=3.29597460436e-17
+PASS dense warp matrix: 6 cases, max_abs=4.29242416351e-17
+PASS adaptive invariants: frames=60, steps=2637, sort_interval=10, tiling=default, peak_particles=1640, growth_frames=43, decrease_frames=5
+
+validate-adaptive-frame.log
+PASS graph transitions: flags, profiling, sort/merge scheduling, empty state
+PASS adaptive CPU comparison: 40 fixed steps, max_abs=1.11022302463e-16, max_tolerance_fraction=3.70074341542e-07
+PASS synthetic split 1->16, merge 4->1, sort every step
+PASS layout roundtrip: cases=15, fields=12, max_count=257, exact_bits=1
+PASS layout sort permutation: cases=12, fields=12, max_count=257, max_abs=5.55111512313e-17
+PASS layout mixed compaction: input=273, survivors=261, merged=3, output=264, max_abs=1.04083408559e-17
+PASS layout regression suite: checks=3
+PASS wide stencil CPU comparison: levels=5, particles=1, support=10x10, steps=2, sort=off, max_abs=6.77626357803e-21
+PASS direct/tiled: 1617 stressed interface particles, 6 steps, max_abs=3.5527136788e-15
+PASS focused direct/tiled: particles=1, order=forward, stencil_layouts=1, transfer_levels=1, steps=3, sort=off, max_abs=0
+PASS focused direct/tiled: particles=1, order=reverse, stencil_layouts=1, transfer_levels=1, steps=3, sort=off, max_abs=0
+PASS focused direct/tiled: particles=7, order=forward, stencil_layouts=3, transfer_levels=1, steps=3, sort=off, max_abs=4.16333634234e-17
+PASS focused direct/tiled: particles=7, order=reverse, stencil_layouts=3, transfer_levels=1, steps=3, sort=off, max_abs=2.77555756156e-17
+PASS focused direct/tiled: particles=31, order=forward, stencil_layouts=5, transfer_levels=2, steps=3, sort=off, max_abs=2.77555756156e-16
+PASS focused direct/tiled: particles=31, order=reverse, stencil_layouts=5, transfer_levels=2, steps=3, sort=off, max_abs=3.33066907388e-16
+PASS focused direct/tiled: particles=32, order=forward, stencil_layouts=5, transfer_levels=2, steps=3, sort=off, max_abs=2.49800180541e-16
+PASS focused direct/tiled: particles=32, order=reverse, stencil_layouts=5, transfer_levels=2, steps=3, sort=off, max_abs=2.77555756156e-16
+PASS focused direct/tiled: particles=33, order=forward, stencil_layouts=5, transfer_levels=2, steps=3, sort=off, max_abs=2.49800180541e-16
+PASS focused direct/tiled: particles=33, order=reverse, stencil_layouts=5, transfer_levels=2, steps=3, sort=off, max_abs=2.77555756156e-16
+PASS focused direct/tiled: particles=63, order=forward, stencil_layouts=5, transfer_levels=2, steps=3, sort=off, max_abs=1.19695919842e-16
+PASS focused direct/tiled: particles=63, order=reverse, stencil_layouts=5, transfer_levels=2, steps=3, sort=off, max_abs=6.59194920871e-17
+PASS focused direct/tiled: particles=65, order=forward, stencil_layouts=5, transfer_levels=2, steps=3, sort=off, max_abs=1.94289029309e-16
+PASS focused direct/tiled: particles=65, order=reverse, stencil_layouts=5, transfer_levels=2, steps=3, sort=off, max_abs=1.66533453694e-16
+PASS focused warp matrix: 14 cases, max_abs=3.33066907388e-16
+PASS dense direct/tiled: particles=3, shared_stencils=1, steps=3, sort=off, max_abs=0
+PASS dense direct/tiled: particles=5, shared_stencils=1, steps=3, sort=off, max_abs=4.29242416351e-17
+PASS dense direct/tiled: particles=17, shared_stencils=1, steps=3, sort=off, max_abs=2.60208521397e-17
+PASS dense direct/tiled: particles=31, shared_stencils=1, steps=3, sort=off, max_abs=2.94902990916e-17
+PASS dense direct/tiled: particles=32, shared_stencils=1, steps=3, sort=off, max_abs=2.94902990916e-17
+PASS dense direct/tiled: particles=33, shared_stencils=1, steps=3, sort=off, max_abs=2.77555756156e-17
+PASS dense warp matrix: 6 cases, max_abs=4.29242416351e-17
+PASS adaptive invariants: frames=60, steps=2637, sort_interval=10, tiling=default, peak_particles=1640, growth_frames=43, decrease_frames=5
+
+validate-adaptive-substep.log
+PASS graph transitions: flags, profiling, sort/merge scheduling, empty state
+PASS adaptive CPU comparison: 40 fixed steps, max_abs=1.11022302463e-16, max_tolerance_fraction=3.70074341542e-07
+PASS synthetic split 1->16, merge 4->1, sort every step
+PASS layout roundtrip: cases=15, fields=12, max_count=257, exact_bits=1
+PASS layout sort permutation: cases=12, fields=12, max_count=257, max_abs=4.33680868994e-17
+PASS layout mixed compaction: input=273, survivors=261, merged=3, output=264, max_abs=6.93889390391e-18
+PASS layout regression suite: checks=3
+PASS wide stencil CPU comparison: levels=5, particles=1, support=10x10, steps=2, sort=off, max_abs=1.01643953935e-19
+PASS direct/tiled: 1617 stressed interface particles, 6 steps, max_abs=3.5527136788e-15
+PASS focused direct/tiled: particles=1, order=forward, stencil_layouts=1, transfer_levels=1, steps=3, sort=off, max_abs=0
+PASS focused direct/tiled: particles=1, order=reverse, stencil_layouts=1, transfer_levels=1, steps=3, sort=off, max_abs=0
+PASS focused direct/tiled: particles=7, order=forward, stencil_layouts=3, transfer_levels=1, steps=3, sort=off, max_abs=4.16333634234e-17
+PASS focused direct/tiled: particles=7, order=reverse, stencil_layouts=3, transfer_levels=1, steps=3, sort=off, max_abs=2.77555756156e-17
+PASS focused direct/tiled: particles=31, order=forward, stencil_layouts=5, transfer_levels=2, steps=3, sort=off, max_abs=2.49800180541e-16
+PASS focused direct/tiled: particles=31, order=reverse, stencil_layouts=5, transfer_levels=2, steps=3, sort=off, max_abs=2.77555756156e-16
+PASS focused direct/tiled: particles=32, order=forward, stencil_layouts=5, transfer_levels=2, steps=3, sort=off, max_abs=2.49800180541e-16
+PASS focused direct/tiled: particles=32, order=reverse, stencil_layouts=5, transfer_levels=2, steps=3, sort=off, max_abs=2.77555756156e-16
+PASS focused direct/tiled: particles=33, order=forward, stencil_layouts=5, transfer_levels=2, steps=3, sort=off, max_abs=2.49800180541e-16
+PASS focused direct/tiled: particles=33, order=reverse, stencil_layouts=5, transfer_levels=2, steps=3, sort=off, max_abs=2.77555756156e-16
+PASS focused direct/tiled: particles=63, order=forward, stencil_layouts=5, transfer_levels=2, steps=3, sort=off, max_abs=1.19695919842e-16
+PASS focused direct/tiled: particles=63, order=reverse, stencil_layouts=5, transfer_levels=2, steps=3, sort=off, max_abs=5.72458747072e-17
+PASS focused direct/tiled: particles=65, order=forward, stencil_layouts=5, transfer_levels=2, steps=3, sort=off, max_abs=1.17961196366e-16
+PASS focused direct/tiled: particles=65, order=reverse, stencil_layouts=5, transfer_levels=2, steps=3, sort=off, max_abs=2.15105711021e-16
+PASS focused warp matrix: 14 cases, max_abs=2.77555756156e-16
+PASS dense direct/tiled: particles=3, shared_stencils=1, steps=3, sort=off, max_abs=0
+PASS dense direct/tiled: particles=5, shared_stencils=1, steps=3, sort=off, max_abs=4.29242416351e-17
+PASS dense direct/tiled: particles=17, shared_stencils=1, steps=3, sort=off, max_abs=2.60208521397e-17
+PASS dense direct/tiled: particles=31, shared_stencils=1, steps=3, sort=off, max_abs=2.94902990916e-17
+PASS dense direct/tiled: particles=32, shared_stencils=1, steps=3, sort=off, max_abs=2.94902990916e-17
+PASS dense direct/tiled: particles=33, shared_stencils=1, steps=3, sort=off, max_abs=3.29597460436e-17
+PASS dense warp matrix: 6 cases, max_abs=4.29242416351e-17
+PASS adaptive invariants: frames=60, steps=2637, sort_interval=10, tiling=default, peak_particles=1640, growth_frames=43, decrease_frames=5
+
+validate-adaptive-unfused.log
+PASS graph transitions: flags, profiling, sort/merge scheduling, empty state
+PASS adaptive CPU comparison: 40 fixed steps, max_abs=1.11022302463e-16, max_tolerance_fraction=3.70074341542e-07
+PASS synthetic split 1->16, merge 4->1, sort every step
+PASS layout roundtrip: cases=15, fields=12, max_count=257, exact_bits=1
+PASS layout sort permutation: cases=12, fields=12, max_count=257, max_abs=3.81639164715e-17
+PASS layout mixed compaction: input=273, survivors=261, merged=3, output=264, max_abs=1.04083408559e-17
+PASS layout regression suite: checks=3
+PASS wide stencil CPU comparison: levels=5, particles=1, support=10x10, steps=2, sort=off, max_abs=5.08219768991e-20
+PASS direct/tiled: 1617 stressed interface particles, 6 steps, max_abs=3.5527136788e-15
+PASS focused direct/tiled: particles=1, order=forward, stencil_layouts=1, transfer_levels=1, steps=3, sort=off, max_abs=0
+PASS focused direct/tiled: particles=1, order=reverse, stencil_layouts=1, transfer_levels=1, steps=3, sort=off, max_abs=0
+PASS focused direct/tiled: particles=7, order=forward, stencil_layouts=3, transfer_levels=1, steps=3, sort=off, max_abs=4.16333634234e-17
+PASS focused direct/tiled: particles=7, order=reverse, stencil_layouts=3, transfer_levels=1, steps=3, sort=off, max_abs=2.77555756156e-17
+PASS focused direct/tiled: particles=31, order=forward, stencil_layouts=5, transfer_levels=2, steps=3, sort=off, max_abs=2.77555756156e-16
+PASS focused direct/tiled: particles=31, order=reverse, stencil_layouts=5, transfer_levels=2, steps=3, sort=off, max_abs=3.33066907388e-16
+PASS focused direct/tiled: particles=32, order=forward, stencil_layouts=5, transfer_levels=2, steps=3, sort=off, max_abs=2.49800180541e-16
+PASS focused direct/tiled: particles=32, order=reverse, stencil_layouts=5, transfer_levels=2, steps=3, sort=off, max_abs=2.77555756156e-16
+PASS focused direct/tiled: particles=33, order=forward, stencil_layouts=5, transfer_levels=2, steps=3, sort=off, max_abs=2.49800180541e-16
+PASS focused direct/tiled: particles=33, order=reverse, stencil_layouts=5, transfer_levels=2, steps=3, sort=off, max_abs=2.77555756156e-16
+PASS focused direct/tiled: particles=63, order=forward, stencil_layouts=5, transfer_levels=2, steps=3, sort=off, max_abs=1.19695919842e-16
+PASS focused direct/tiled: particles=63, order=reverse, stencil_layouts=5, transfer_levels=2, steps=3, sort=off, max_abs=6.93889390391e-17
+PASS focused direct/tiled: particles=65, order=forward, stencil_layouts=5, transfer_levels=2, steps=3, sort=off, max_abs=2.01227923213e-16
+PASS focused direct/tiled: particles=65, order=reverse, stencil_layouts=5, transfer_levels=2, steps=3, sort=off, max_abs=2.15105711021e-16
+PASS focused warp matrix: 14 cases, max_abs=3.33066907388e-16
+PASS dense direct/tiled: particles=3, shared_stencils=1, steps=3, sort=off, max_abs=0
+PASS dense direct/tiled: particles=5, shared_stencils=1, steps=3, sort=off, max_abs=4.29242416351e-17
+PASS dense direct/tiled: particles=17, shared_stencils=1, steps=3, sort=off, max_abs=2.60208521397e-17
+PASS dense direct/tiled: particles=31, shared_stencils=1, steps=3, sort=off, max_abs=2.94902990916e-17
+PASS dense direct/tiled: particles=32, shared_stencils=1, steps=3, sort=off, max_abs=2.94902990916e-17
+PASS dense direct/tiled: particles=33, shared_stencils=1, steps=3, sort=off, max_abs=2.77555756156e-17
+PASS dense warp matrix: 6 cases, max_abs=4.29242416351e-17
+PASS adaptive invariants: frames=60, steps=2637, sort_interval=10, tiling=default, peak_particles=1640, growth_frames=43, decrease_frames=5
+
+validate-base32-nosort-frame.log
+PASS graph transitions: flags, profiling, sort/merge scheduling, empty state
+PASS adaptive CPU comparison: 40 fixed steps, max_abs=4.71539269853e-16, max_tolerance_fraction=1.57179756618e-06
+PASS synthetic split 1->16, merge 4->1, sort every step
+PASS layout roundtrip: cases=15, fields=12, max_count=257, exact_bits=1
+PASS layout sort permutation: cases=12, fields=12, max_count=257, max_abs=4.16333634234e-17
+PASS layout mixed compaction: input=273, survivors=261, merged=3, output=264, max_abs=6.93889390391e-18
+PASS layout regression suite: checks=3
+PASS wide stencil CPU comparison: levels=5, particles=1, support=10x10, steps=2, sort=off, max_abs=1.69406589451e-21
+PASS direct/tiled: 5982 stressed interface particles, 6 steps, max_abs=8.881784197e-15
+PASS focused direct/tiled: particles=1, order=forward, stencil_layouts=1, transfer_levels=1, steps=3, sort=off, max_abs=0
+PASS focused direct/tiled: particles=1, order=reverse, stencil_layouts=1, transfer_levels=1, steps=3, sort=off, max_abs=0
+PASS focused direct/tiled: particles=7, order=forward, stencil_layouts=3, transfer_levels=1, steps=3, sort=off, max_abs=1.94289029309e-16
+PASS focused direct/tiled: particles=7, order=reverse, stencil_layouts=3, transfer_levels=1, steps=3, sort=off, max_abs=1.66533453694e-16
+PASS focused direct/tiled: particles=31, order=forward, stencil_layouts=6, transfer_levels=3, steps=3, sort=off, max_abs=6.24500451352e-16
+PASS focused direct/tiled: particles=31, order=reverse, stencil_layouts=6, transfer_levels=3, steps=3, sort=off, max_abs=3.33066907388e-16
+PASS focused direct/tiled: particles=32, order=forward, stencil_layouts=6, transfer_levels=3, steps=3, sort=off, max_abs=3.33066907388e-16
+PASS focused direct/tiled: particles=32, order=reverse, stencil_layouts=6, transfer_levels=3, steps=3, sort=off, max_abs=3.33066907388e-16
+PASS focused direct/tiled: particles=33, order=forward, stencil_layouts=6, transfer_levels=3, steps=3, sort=off, max_abs=4.30211422042e-16
+PASS focused direct/tiled: particles=33, order=reverse, stencil_layouts=6, transfer_levels=3, steps=3, sort=off, max_abs=2.77555756156e-16
+PASS focused direct/tiled: particles=63, order=forward, stencil_layouts=6, transfer_levels=3, steps=3, sort=off, max_abs=4.4408920985e-16
+PASS focused direct/tiled: particles=63, order=reverse, stencil_layouts=6, transfer_levels=3, steps=3, sort=off, max_abs=4.4408920985e-16
+PASS focused direct/tiled: particles=65, order=forward, stencil_layouts=6, transfer_levels=3, steps=3, sort=off, max_abs=4.4408920985e-16
+PASS focused direct/tiled: particles=65, order=reverse, stencil_layouts=6, transfer_levels=3, steps=3, sort=off, max_abs=4.4408920985e-16
+PASS focused warp matrix: 14 cases, max_abs=6.24500451352e-16
+PASS dense direct/tiled: particles=3, shared_stencils=1, steps=3, sort=off, max_abs=0
+PASS dense direct/tiled: particles=5, shared_stencils=1, steps=3, sort=off, max_abs=1.5959455979e-16
+PASS dense direct/tiled: particles=17, shared_stencils=1, steps=3, sort=off, max_abs=5.62074123139e-17
+PASS dense direct/tiled: particles=31, shared_stencils=1, steps=3, sort=off, max_abs=9.71445146547e-17
+PASS dense direct/tiled: particles=32, shared_stencils=1, steps=3, sort=off, max_abs=7.6327832943e-17
+PASS dense direct/tiled: particles=33, shared_stencils=1, steps=3, sort=off, max_abs=6.93889390391e-17
+PASS dense warp matrix: 6 cases, max_abs=1.5959455979e-16
+PASS adaptive invariants: frames=60, steps=5336, sort_interval=0, tiling=default, peak_particles=6670, growth_frames=47, decrease_frames=4
+
+validate-base32-nosort-substep.log
+PASS graph transitions: flags, profiling, sort/merge scheduling, empty state
+PASS adaptive CPU comparison: 40 fixed steps, max_abs=4.4408920985e-16, max_tolerance_fraction=1.48029736617e-06
+PASS synthetic split 1->16, merge 4->1, sort every step
+PASS layout roundtrip: cases=15, fields=12, max_count=257, exact_bits=1
+PASS layout sort permutation: cases=12, fields=12, max_count=257, max_abs=4.16333634234e-17
+PASS layout mixed compaction: input=273, survivors=261, merged=3, output=264, max_abs=6.93889390391e-18
+PASS layout regression suite: checks=3
+PASS wide stencil CPU comparison: levels=5, particles=1, support=10x10, steps=2, sort=off, max_abs=6.77626357803e-21
+PASS direct/tiled: 5982 stressed interface particles, 6 steps, max_abs=7.105437522e-15
+PASS focused direct/tiled: particles=1, order=forward, stencil_layouts=1, transfer_levels=1, steps=3, sort=off, max_abs=0
+PASS focused direct/tiled: particles=1, order=reverse, stencil_layouts=1, transfer_levels=1, steps=3, sort=off, max_abs=0
+PASS focused direct/tiled: particles=7, order=forward, stencil_layouts=3, transfer_levels=1, steps=3, sort=off, max_abs=1.94289029309e-16
+PASS focused direct/tiled: particles=7, order=reverse, stencil_layouts=3, transfer_levels=1, steps=3, sort=off, max_abs=1.66533453694e-16
+PASS focused direct/tiled: particles=31, order=forward, stencil_layouts=6, transfer_levels=3, steps=3, sort=off, max_abs=3.33066907388e-16
+PASS focused direct/tiled: particles=31, order=reverse, stencil_layouts=6, transfer_levels=3, steps=3, sort=off, max_abs=6.93889390391e-17
+PASS focused direct/tiled: particles=32, order=forward, stencil_layouts=6, transfer_levels=3, steps=3, sort=off, max_abs=3.33066907388e-16
+PASS focused direct/tiled: particles=32, order=reverse, stencil_layouts=6, transfer_levels=3, steps=3, sort=off, max_abs=2.01227923213e-16
+PASS focused direct/tiled: particles=33, order=forward, stencil_layouts=6, transfer_levels=3, steps=3, sort=off, max_abs=3.33066907388e-16
+PASS focused direct/tiled: particles=33, order=reverse, stencil_layouts=6, transfer_levels=3, steps=3, sort=off, max_abs=2.77555756156e-16
+PASS focused direct/tiled: particles=63, order=forward, stencil_layouts=6, transfer_levels=3, steps=3, sort=off, max_abs=6.52256026967e-16
+PASS focused direct/tiled: particles=63, order=reverse, stencil_layouts=6, transfer_levels=3, steps=3, sort=off, max_abs=4.4408920985e-16
+PASS focused direct/tiled: particles=65, order=forward, stencil_layouts=6, transfer_levels=3, steps=3, sort=off, max_abs=6.52256026967e-16
+PASS focused direct/tiled: particles=65, order=reverse, stencil_layouts=6, transfer_levels=3, steps=3, sort=off, max_abs=4.4408920985e-16
+PASS focused warp matrix: 14 cases, max_abs=6.52256026967e-16
+PASS dense direct/tiled: particles=3, shared_stencils=1, steps=3, sort=off, max_abs=0
+PASS dense direct/tiled: particles=5, shared_stencils=1, steps=3, sort=off, max_abs=1.5959455979e-16
+PASS dense direct/tiled: particles=17, shared_stencils=1, steps=3, sort=off, max_abs=5.62074123139e-17
+PASS dense direct/tiled: particles=31, shared_stencils=1, steps=3, sort=off, max_abs=9.71445146547e-17
+PASS dense direct/tiled: particles=32, shared_stencils=1, steps=3, sort=off, max_abs=7.6327832943e-17
+PASS dense direct/tiled: particles=33, shared_stencils=1, steps=3, sort=off, max_abs=4.16333634234e-17
+PASS dense warp matrix: 6 cases, max_abs=1.5959455979e-16
+PASS adaptive invariants: frames=60, steps=5336, sort_interval=0, tiling=default, peak_particles=6676, growth_frames=47, decrease_frames=4
+
+validate-coarse-eager.log
+PASS graph transitions: flags, profiling, sort/merge scheduling, empty state
+PASS coarse CPU comparison: 40 fixed steps, max_abs=1.11022302463e-16, max_tolerance_fraction=3.70074341542e-07
+PASS layout roundtrip: cases=15, fields=12, max_count=257, exact_bits=1
+PASS layout sort permutation: cases=12, fields=12, max_count=257, max_abs=3.29597460436e-17
+PASS layout mixed compaction: input=273, survivors=261, merged=3, output=264, max_abs=6.93889390391e-18
+PASS layout regression suite: checks=3
+PASS wide stencil CPU comparison: levels=5, particles=1, support=10x10, steps=2, sort=off, max_abs=1.69406589451e-21
+PASS direct/tiled: 234 stressed interface particles, 6 steps, max_abs=5.55111512313e-16
+PASS focused direct/tiled: particles=1, order=forward, stencil_layouts=1, transfer_levels=1, steps=3, sort=off, max_abs=0
+PASS focused direct/tiled: particles=1, order=reverse, stencil_layouts=1, transfer_levels=1, steps=3, sort=off, max_abs=0
+PASS focused direct/tiled: particles=7, order=forward, stencil_layouts=3, transfer_levels=1, steps=3, sort=off, max_abs=4.16333634234e-17
+PASS focused direct/tiled: particles=7, order=reverse, stencil_layouts=3, transfer_levels=1, steps=3, sort=off, max_abs=2.77555756156e-17
+PASS focused direct/tiled: particles=31, order=forward, stencil_layouts=3, transfer_levels=1, steps=3, sort=off, max_abs=1.66533453694e-16
+PASS focused direct/tiled: particles=31, order=reverse, stencil_layouts=3, transfer_levels=1, steps=3, sort=off, max_abs=1.94289029309e-16
+PASS focused direct/tiled: particles=32, order=forward, stencil_layouts=3, transfer_levels=1, steps=3, sort=off, max_abs=1.66533453694e-16
+PASS focused direct/tiled: particles=32, order=reverse, stencil_layouts=3, transfer_levels=1, steps=3, sort=off, max_abs=1.94289029309e-16
+PASS focused direct/tiled: particles=33, order=forward, stencil_layouts=3, transfer_levels=1, steps=3, sort=off, max_abs=2.77555756156e-16
+PASS focused direct/tiled: particles=33, order=reverse, stencil_layouts=3, transfer_levels=1, steps=3, sort=off, max_abs=1.94289029309e-16
+PASS focused direct/tiled: particles=63, order=forward, stencil_layouts=3, transfer_levels=1, steps=3, sort=off, max_abs=3.12250225676e-17
+PASS focused direct/tiled: particles=63, order=reverse, stencil_layouts=3, transfer_levels=1, steps=3, sort=off, max_abs=4.25007251614e-17
+PASS focused direct/tiled: particles=65, order=forward, stencil_layouts=3, transfer_levels=1, steps=3, sort=off, max_abs=3.81639164715e-17
+PASS focused direct/tiled: particles=65, order=reverse, stencil_layouts=3, transfer_levels=1, steps=3, sort=off, max_abs=6.59194920871e-17
+PASS focused warp matrix: 14 cases, max_abs=2.77555756156e-16
+PASS dense direct/tiled: particles=3, shared_stencils=1, steps=3, sort=off, max_abs=0
+PASS dense direct/tiled: particles=5, shared_stencils=1, steps=3, sort=off, max_abs=4.29242416351e-17
+PASS dense direct/tiled: particles=17, shared_stencils=1, steps=3, sort=off, max_abs=2.60208521397e-17
+PASS dense direct/tiled: particles=31, shared_stencils=1, steps=3, sort=off, max_abs=2.94902990916e-17
+PASS dense direct/tiled: particles=32, shared_stencils=1, steps=3, sort=off, max_abs=2.94902990916e-17
+PASS dense direct/tiled: particles=33, shared_stencils=1, steps=3, sort=off, max_abs=2.77555756156e-17
+PASS dense warp matrix: 6 cases, max_abs=4.29242416351e-17
+PASS coarse invariants: frames=60, steps=644, sort_interval=10, tiling=default, peak_particles=200, growth_frames=0, decrease_frames=0
+
+validate-coarse-frame.log
+PASS graph transitions: flags, profiling, sort/merge scheduling, empty state
+PASS coarse CPU comparison: 40 fixed steps, max_abs=1.11022302463e-16, max_tolerance_fraction=3.70074341542e-07
+PASS layout roundtrip: cases=15, fields=12, max_count=257, exact_bits=1
+PASS layout sort permutation: cases=12, fields=12, max_count=257, max_abs=3.46944695195e-17
+PASS layout mixed compaction: input=273, survivors=261, merged=3, output=264, max_abs=1.04083408559e-17
+PASS layout regression suite: checks=3
+PASS wide stencil CPU comparison: levels=5, particles=1, support=10x10, steps=2, sort=off, max_abs=1.01643953935e-19
+PASS direct/tiled: 234 stressed interface particles, 6 steps, max_abs=4.99600361081e-16
+PASS focused direct/tiled: particles=1, order=forward, stencil_layouts=1, transfer_levels=1, steps=3, sort=off, max_abs=0
+PASS focused direct/tiled: particles=1, order=reverse, stencil_layouts=1, transfer_levels=1, steps=3, sort=off, max_abs=0
+PASS focused direct/tiled: particles=7, order=forward, stencil_layouts=3, transfer_levels=1, steps=3, sort=off, max_abs=4.16333634234e-17
+PASS focused direct/tiled: particles=7, order=reverse, stencil_layouts=3, transfer_levels=1, steps=3, sort=off, max_abs=2.77555756156e-17
+PASS focused direct/tiled: particles=31, order=forward, stencil_layouts=3, transfer_levels=1, steps=3, sort=off, max_abs=1.66533453694e-16
+PASS focused direct/tiled: particles=31, order=reverse, stencil_layouts=3, transfer_levels=1, steps=3, sort=off, max_abs=1.94289029309e-16
+PASS focused direct/tiled: particles=32, order=forward, stencil_layouts=3, transfer_levels=1, steps=3, sort=off, max_abs=1.66533453694e-16
+PASS focused direct/tiled: particles=32, order=reverse, stencil_layouts=3, transfer_levels=1, steps=3, sort=off, max_abs=1.94289029309e-16
+PASS focused direct/tiled: particles=33, order=forward, stencil_layouts=3, transfer_levels=1, steps=3, sort=off, max_abs=2.77555756156e-16
+PASS focused direct/tiled: particles=33, order=reverse, stencil_layouts=3, transfer_levels=1, steps=3, sort=off, max_abs=1.94289029309e-16
+PASS focused direct/tiled: particles=63, order=forward, stencil_layouts=3, transfer_levels=1, steps=3, sort=off, max_abs=3.59955121265e-17
+PASS focused direct/tiled: particles=63, order=reverse, stencil_layouts=3, transfer_levels=1, steps=3, sort=off, max_abs=3.81639164715e-17
+PASS focused direct/tiled: particles=65, order=forward, stencil_layouts=3, transfer_levels=1, steps=3, sort=off, max_abs=3.81639164715e-17
+PASS focused direct/tiled: particles=65, order=reverse, stencil_layouts=3, transfer_levels=1, steps=3, sort=off, max_abs=6.59194920871e-17
+PASS focused warp matrix: 14 cases, max_abs=2.77555756156e-16
+PASS dense direct/tiled: particles=3, shared_stencils=1, steps=3, sort=off, max_abs=0
+PASS dense direct/tiled: particles=5, shared_stencils=1, steps=3, sort=off, max_abs=4.29242416351e-17
+PASS dense direct/tiled: particles=17, shared_stencils=1, steps=3, sort=off, max_abs=2.60208521397e-17
+PASS dense direct/tiled: particles=31, shared_stencils=1, steps=3, sort=off, max_abs=2.94902990916e-17
+PASS dense direct/tiled: particles=32, shared_stencils=1, steps=3, sort=off, max_abs=2.94902990916e-17
+PASS dense direct/tiled: particles=33, shared_stencils=1, steps=3, sort=off, max_abs=3.29597460436e-17
+PASS dense warp matrix: 6 cases, max_abs=4.29242416351e-17
+PASS coarse invariants: frames=60, steps=644, sort_interval=10, tiling=default, peak_particles=200, growth_frames=0, decrease_frames=0
+
+validate-coarse-substep.log
+PASS graph transitions: flags, profiling, sort/merge scheduling, empty state
+PASS coarse CPU comparison: 40 fixed steps, max_abs=1.11022302463e-16, max_tolerance_fraction=3.70074341542e-07
+PASS layout roundtrip: cases=15, fields=12, max_count=257, exact_bits=1
+PASS layout sort permutation: cases=12, fields=12, max_count=257, max_abs=4.16333634234e-17
+PASS layout mixed compaction: input=273, survivors=261, merged=3, output=264, max_abs=1.21430643318e-17
+PASS layout regression suite: checks=3
+PASS wide stencil CPU comparison: levels=5, particles=1, support=10x10, steps=2, sort=off, max_abs=1.01643953935e-19
+PASS direct/tiled: 234 stressed interface particles, 6 steps, max_abs=4.99600361081e-16
+PASS focused direct/tiled: particles=1, order=forward, stencil_layouts=1, transfer_levels=1, steps=3, sort=off, max_abs=0
+PASS focused direct/tiled: particles=1, order=reverse, stencil_layouts=1, transfer_levels=1, steps=3, sort=off, max_abs=0
+PASS focused direct/tiled: particles=7, order=forward, stencil_layouts=3, transfer_levels=1, steps=3, sort=off, max_abs=4.16333634234e-17
+PASS focused direct/tiled: particles=7, order=reverse, stencil_layouts=3, transfer_levels=1, steps=3, sort=off, max_abs=2.77555756156e-17
+PASS focused direct/tiled: particles=31, order=forward, stencil_layouts=3, transfer_levels=1, steps=3, sort=off, max_abs=1.66533453694e-16
+PASS focused direct/tiled: particles=31, order=reverse, stencil_layouts=3, transfer_levels=1, steps=3, sort=off, max_abs=1.94289029309e-16
+PASS focused direct/tiled: particles=32, order=forward, stencil_layouts=3, transfer_levels=1, steps=3, sort=off, max_abs=1.66533453694e-16
+PASS focused direct/tiled: particles=32, order=reverse, stencil_layouts=3, transfer_levels=1, steps=3, sort=off, max_abs=1.94289029309e-16
+PASS focused direct/tiled: particles=33, order=forward, stencil_layouts=3, transfer_levels=1, steps=3, sort=off, max_abs=2.77555756156e-16
+PASS focused direct/tiled: particles=33, order=reverse, stencil_layouts=3, transfer_levels=1, steps=3, sort=off, max_abs=1.94289029309e-16
+PASS focused direct/tiled: particles=63, order=forward, stencil_layouts=3, transfer_levels=1, steps=3, sort=off, max_abs=3.59955121265e-17
+PASS focused direct/tiled: particles=63, order=reverse, stencil_layouts=3, transfer_levels=1, steps=3, sort=off, max_abs=3.81639164715e-17
+PASS focused direct/tiled: particles=65, order=forward, stencil_layouts=3, transfer_levels=1, steps=3, sort=off, max_abs=3.81639164715e-17
+PASS focused direct/tiled: particles=65, order=reverse, stencil_layouts=3, transfer_levels=1, steps=3, sort=off, max_abs=6.59194920871e-17
+PASS focused warp matrix: 14 cases, max_abs=2.77555756156e-16
+PASS dense direct/tiled: particles=3, shared_stencils=1, steps=3, sort=off, max_abs=0
+PASS dense direct/tiled: particles=5, shared_stencils=1, steps=3, sort=off, max_abs=4.29242416351e-17
+PASS dense direct/tiled: particles=17, shared_stencils=1, steps=3, sort=off, max_abs=2.60208521397e-17
+PASS dense direct/tiled: particles=31, shared_stencils=1, steps=3, sort=off, max_abs=2.94902990916e-17
+PASS dense direct/tiled: particles=32, shared_stencils=1, steps=3, sort=off, max_abs=2.94902990916e-17
+PASS dense direct/tiled: particles=33, shared_stencils=1, steps=3, sort=off, max_abs=2.77555756156e-17
+PASS dense warp matrix: 6 cases, max_abs=4.29242416351e-17
+PASS coarse invariants: frames=60, steps=644, sort_interval=10, tiling=default, peak_particles=200, growth_frames=0, decrease_frames=0
+
+validate-coarse-unfused.log
+PASS graph transitions: flags, profiling, sort/merge scheduling, empty state
+PASS coarse CPU comparison: 40 fixed steps, max_abs=1.11022302463e-16, max_tolerance_fraction=3.70074341542e-07
+PASS layout roundtrip: cases=15, fields=12, max_count=257, exact_bits=1
+PASS layout sort permutation: cases=12, fields=12, max_count=257, max_abs=4.16333634234e-17
+PASS layout mixed compaction: input=273, survivors=261, merged=3, output=264, max_abs=1.04083408559e-17
+PASS layout regression suite: checks=3
+PASS wide stencil CPU comparison: levels=5, particles=1, support=10x10, steps=2, sort=off, max_abs=6.77626357803e-21
+PASS direct/tiled: 234 stressed interface particles, 6 steps, max_abs=4.99600361081e-16
+PASS focused direct/tiled: particles=1, order=forward, stencil_layouts=1, transfer_levels=1, steps=3, sort=off, max_abs=0
+PASS focused direct/tiled: particles=1, order=reverse, stencil_layouts=1, transfer_levels=1, steps=3, sort=off, max_abs=0
+PASS focused direct/tiled: particles=7, order=forward, stencil_layouts=3, transfer_levels=1, steps=3, sort=off, max_abs=4.16333634234e-17
+PASS focused direct/tiled: particles=7, order=reverse, stencil_layouts=3, transfer_levels=1, steps=3, sort=off, max_abs=2.77555756156e-17
+PASS focused direct/tiled: particles=31, order=forward, stencil_layouts=3, transfer_levels=1, steps=3, sort=off, max_abs=1.66533453694e-16
+PASS focused direct/tiled: particles=31, order=reverse, stencil_layouts=3, transfer_levels=1, steps=3, sort=off, max_abs=1.94289029309e-16
+PASS focused direct/tiled: particles=32, order=forward, stencil_layouts=3, transfer_levels=1, steps=3, sort=off, max_abs=1.66533453694e-16
+PASS focused direct/tiled: particles=32, order=reverse, stencil_layouts=3, transfer_levels=1, steps=3, sort=off, max_abs=1.94289029309e-16
+PASS focused direct/tiled: particles=33, order=forward, stencil_layouts=3, transfer_levels=1, steps=3, sort=off, max_abs=2.77555756156e-16
+PASS focused direct/tiled: particles=33, order=reverse, stencil_layouts=3, transfer_levels=1, steps=3, sort=off, max_abs=1.94289029309e-16
+PASS focused direct/tiled: particles=63, order=forward, stencil_layouts=3, transfer_levels=1, steps=3, sort=off, max_abs=3.59955121265e-17
+PASS focused direct/tiled: particles=63, order=reverse, stencil_layouts=3, transfer_levels=1, steps=3, sort=off, max_abs=3.81639164715e-17
+PASS focused direct/tiled: particles=65, order=forward, stencil_layouts=3, transfer_levels=1, steps=3, sort=off, max_abs=3.81639164715e-17
+PASS focused direct/tiled: particles=65, order=reverse, stencil_layouts=3, transfer_levels=1, steps=3, sort=off, max_abs=3.46944695195e-17
+PASS focused warp matrix: 14 cases, max_abs=2.77555756156e-16
+PASS dense direct/tiled: particles=3, shared_stencils=1, steps=3, sort=off, max_abs=0
+PASS dense direct/tiled: particles=5, shared_stencils=1, steps=3, sort=off, max_abs=4.29242416351e-17
+PASS dense direct/tiled: particles=17, shared_stencils=1, steps=3, sort=off, max_abs=2.60208521397e-17
+PASS dense direct/tiled: particles=31, shared_stencils=1, steps=3, sort=off, max_abs=2.94902990916e-17
+PASS dense direct/tiled: particles=32, shared_stencils=1, steps=3, sort=off, max_abs=2.94902990916e-17
+PASS dense direct/tiled: particles=33, shared_stencils=1, steps=3, sort=off, max_abs=3.29597460436e-17
+PASS dense warp matrix: 6 cases, max_abs=4.29242416351e-17
+PASS coarse invariants: frames=60, steps=644, sort_interval=10, tiling=default, peak_particles=200, growth_frames=0, decrease_frames=0
+
+validate-fine-eager.log
+PASS graph transitions: flags, profiling, sort/merge scheduling, empty state
+PASS fine CPU comparison: 40 fixed steps, max_abs=3.33338144681e-16, max_tolerance_fraction=1.11112714894e-06
+PASS layout roundtrip: cases=15, fields=12, max_count=257, exact_bits=1
+PASS layout sort permutation: cases=12, fields=12, max_count=257, max_abs=3.55618312575e-17
+PASS layout mixed compaction: input=273, survivors=261, merged=3, output=264, max_abs=8.67361737988e-19
+PASS layout regression suite: checks=3
+PASS wide stencil CPU comparison: levels=5, particles=1, support=10x10, steps=2, sort=off, max_abs=6.77626357803e-21
+PASS direct/tiled: 3645 stressed interface particles, 6 steps, max_abs=3.33066907388e-15
+PASS focused direct/tiled: particles=1, order=forward, stencil_layouts=1, transfer_levels=1, steps=3, sort=off, max_abs=0
+PASS focused direct/tiled: particles=1, order=reverse, stencil_layouts=1, transfer_levels=1, steps=3, sort=off, max_abs=0
+PASS focused direct/tiled: particles=7, order=forward, stencil_layouts=2, transfer_levels=1, steps=3, sort=off, max_abs=3.33066907388e-16
+PASS focused direct/tiled: particles=7, order=reverse, stencil_layouts=2, transfer_levels=1, steps=3, sort=off, max_abs=1.66533453694e-16
+PASS focused direct/tiled: particles=31, order=forward, stencil_layouts=2, transfer_levels=1, steps=3, sort=off, max_abs=5.55111512313e-16
+PASS focused direct/tiled: particles=31, order=reverse, stencil_layouts=2, transfer_levels=1, steps=3, sort=off, max_abs=7.77156117238e-16
+PASS focused direct/tiled: particles=32, order=forward, stencil_layouts=2, transfer_levels=1, steps=3, sort=off, max_abs=5.55111512313e-16
+PASS focused direct/tiled: particles=32, order=reverse, stencil_layouts=2, transfer_levels=1, steps=3, sort=off, max_abs=7.77156117238e-16
+PASS focused direct/tiled: particles=33, order=forward, stencil_layouts=2, transfer_levels=1, steps=3, sort=off, max_abs=3.33066907388e-16
+PASS focused direct/tiled: particles=33, order=reverse, stencil_layouts=2, transfer_levels=1, steps=3, sort=off, max_abs=4.4408920985e-16
+PASS focused direct/tiled: particles=63, order=forward, stencil_layouts=2, transfer_levels=1, steps=3, sort=off, max_abs=1.45716771982e-16
+PASS focused direct/tiled: particles=63, order=reverse, stencil_layouts=2, transfer_levels=1, steps=3, sort=off, max_abs=1.38777878078e-16
+PASS focused direct/tiled: particles=65, order=forward, stencil_layouts=2, transfer_levels=1, steps=3, sort=off, max_abs=1.52655665886e-16
+PASS focused direct/tiled: particles=65, order=reverse, stencil_layouts=2, transfer_levels=1, steps=3, sort=off, max_abs=2.22044604925e-16
+PASS focused warp matrix: 14 cases, max_abs=7.77156117238e-16
+PASS dense direct/tiled: particles=3, shared_stencils=1, steps=3, sort=off, max_abs=0
+PASS dense direct/tiled: particles=5, shared_stencils=1, steps=3, sort=off, max_abs=1.94289029309e-16
+PASS dense direct/tiled: particles=17, shared_stencils=1, steps=3, sort=off, max_abs=1.66533453694e-16
+PASS dense direct/tiled: particles=31, shared_stencils=1, steps=3, sort=off, max_abs=1.38777878078e-16
+PASS dense direct/tiled: particles=32, shared_stencils=1, steps=3, sort=off, max_abs=1.66533453694e-16
+PASS dense direct/tiled: particles=33, shared_stencils=1, steps=3, sort=off, max_abs=1.16631354639e-16
+PASS dense warp matrix: 6 cases, max_abs=1.94289029309e-16
+PASS fine invariants: frames=60, steps=2751, sort_interval=10, tiling=default, peak_particles=2888, growth_frames=0, decrease_frames=0
+
+validate-fine-frame.log
+PASS graph transitions: flags, profiling, sort/merge scheduling, empty state
+PASS fine CPU comparison: 40 fixed steps, max_abs=3.33338144681e-16, max_tolerance_fraction=1.11112714894e-06
+PASS layout roundtrip: cases=15, fields=12, max_count=257, exact_bits=1
+PASS layout sort permutation: cases=12, fields=12, max_count=257, max_abs=4.16333634234e-17
+PASS layout mixed compaction: input=273, survivors=261, merged=3, output=264, max_abs=6.93889390391e-18
+PASS layout regression suite: checks=3
+PASS wide stencil CPU comparison: levels=5, particles=1, support=10x10, steps=2, sort=off, max_abs=1.01643953935e-19
+PASS direct/tiled: 3645 stressed interface particles, 6 steps, max_abs=3.99680288865e-15
+PASS focused direct/tiled: particles=1, order=forward, stencil_layouts=1, transfer_levels=1, steps=3, sort=off, max_abs=0
+PASS focused direct/tiled: particles=1, order=reverse, stencil_layouts=1, transfer_levels=1, steps=3, sort=off, max_abs=0
+PASS focused direct/tiled: particles=7, order=forward, stencil_layouts=2, transfer_levels=1, steps=3, sort=off, max_abs=3.33066907388e-16
+PASS focused direct/tiled: particles=7, order=reverse, stencil_layouts=2, transfer_levels=1, steps=3, sort=off, max_abs=1.66533453694e-16
+PASS focused direct/tiled: particles=31, order=forward, stencil_layouts=2, transfer_levels=1, steps=3, sort=off, max_abs=5.55111512313e-16
+PASS focused direct/tiled: particles=31, order=reverse, stencil_layouts=2, transfer_levels=1, steps=3, sort=off, max_abs=7.77156117238e-16
+PASS focused direct/tiled: particles=32, order=forward, stencil_layouts=2, transfer_levels=1, steps=3, sort=off, max_abs=5.55111512313e-16
+PASS focused direct/tiled: particles=32, order=reverse, stencil_layouts=2, transfer_levels=1, steps=3, sort=off, max_abs=7.77156117238e-16
+PASS focused direct/tiled: particles=33, order=forward, stencil_layouts=2, transfer_levels=1, steps=3, sort=off, max_abs=3.33066907388e-16
+PASS focused direct/tiled: particles=33, order=reverse, stencil_layouts=2, transfer_levels=1, steps=3, sort=off, max_abs=4.4408920985e-16
+PASS focused direct/tiled: particles=63, order=forward, stencil_layouts=2, transfer_levels=1, steps=3, sort=off, max_abs=1.94289029309e-16
+PASS focused direct/tiled: particles=63, order=reverse, stencil_layouts=2, transfer_levels=1, steps=3, sort=off, max_abs=1.38777878078e-16
+PASS focused direct/tiled: particles=65, order=forward, stencil_layouts=2, transfer_levels=1, steps=3, sort=off, max_abs=1.29926572114e-16
+PASS focused direct/tiled: particles=65, order=reverse, stencil_layouts=2, transfer_levels=1, steps=3, sort=off, max_abs=1.52655665886e-16
+PASS focused warp matrix: 14 cases, max_abs=7.77156117238e-16
+PASS dense direct/tiled: particles=3, shared_stencils=1, steps=3, sort=off, max_abs=0
+PASS dense direct/tiled: particles=5, shared_stencils=1, steps=3, sort=off, max_abs=1.94289029309e-16
+PASS dense direct/tiled: particles=17, shared_stencils=1, steps=3, sort=off, max_abs=1.66533453694e-16
+PASS dense direct/tiled: particles=31, shared_stencils=1, steps=3, sort=off, max_abs=1.38777878078e-16
+PASS dense direct/tiled: particles=32, shared_stencils=1, steps=3, sort=off, max_abs=1.66533453694e-16
+PASS dense direct/tiled: particles=33, shared_stencils=1, steps=3, sort=off, max_abs=1.16631354639e-16
+PASS dense warp matrix: 6 cases, max_abs=1.94289029309e-16
+PASS fine invariants: frames=60, steps=2751, sort_interval=10, tiling=default, peak_particles=2888, growth_frames=0, decrease_frames=0
+
+validate-fine-substep.log
+PASS graph transitions: flags, profiling, sort/merge scheduling, empty state
+PASS fine CPU comparison: 40 fixed steps, max_abs=3.33338144681e-16, max_tolerance_fraction=1.11112714894e-06
+PASS layout roundtrip: cases=15, fields=12, max_count=257, exact_bits=1
+PASS layout sort permutation: cases=12, fields=12, max_count=257, max_abs=4.16333634234e-17
+PASS layout mixed compaction: input=273, survivors=261, merged=3, output=264, max_abs=0
+PASS layout regression suite: checks=3
+PASS wide stencil CPU comparison: levels=5, particles=1, support=10x10, steps=2, sort=off, max_abs=6.77626357803e-21
+PASS direct/tiled: 3645 stressed interface particles, 6 steps, max_abs=3.33066907388e-15
+PASS focused direct/tiled: particles=1, order=forward, stencil_layouts=1, transfer_levels=1, steps=3, sort=off, max_abs=0
+PASS focused direct/tiled: particles=1, order=reverse, stencil_layouts=1, transfer_levels=1, steps=3, sort=off, max_abs=0
+PASS focused direct/tiled: particles=7, order=forward, stencil_layouts=2, transfer_levels=1, steps=3, sort=off, max_abs=3.33066907388e-16
+PASS focused direct/tiled: particles=7, order=reverse, stencil_layouts=2, transfer_levels=1, steps=3, sort=off, max_abs=1.66533453694e-16
+PASS focused direct/tiled: particles=31, order=forward, stencil_layouts=2, transfer_levels=1, steps=3, sort=off, max_abs=5.55111512313e-16
+PASS focused direct/tiled: particles=31, order=reverse, stencil_layouts=2, transfer_levels=1, steps=3, sort=off, max_abs=7.77156117238e-16
+PASS focused direct/tiled: particles=32, order=forward, stencil_layouts=2, transfer_levels=1, steps=3, sort=off, max_abs=5.55111512313e-16
+PASS focused direct/tiled: particles=32, order=reverse, stencil_layouts=2, transfer_levels=1, steps=3, sort=off, max_abs=7.77156117238e-16
+PASS focused direct/tiled: particles=33, order=forward, stencil_layouts=2, transfer_levels=1, steps=3, sort=off, max_abs=3.33066907388e-16
+PASS focused direct/tiled: particles=33, order=reverse, stencil_layouts=2, transfer_levels=1, steps=3, sort=off, max_abs=4.4408920985e-16
+PASS focused direct/tiled: particles=63, order=forward, stencil_layouts=2, transfer_levels=1, steps=3, sort=off, max_abs=1.45716771982e-16
+PASS focused direct/tiled: particles=63, order=reverse, stencil_layouts=2, transfer_levels=1, steps=3, sort=off, max_abs=1.25767454399e-16
+PASS focused direct/tiled: particles=65, order=forward, stencil_layouts=2, transfer_levels=1, steps=3, sort=off, max_abs=1.29926572114e-16
+PASS focused direct/tiled: particles=65, order=reverse, stencil_layouts=2, transfer_levels=1, steps=3, sort=off, max_abs=1.38777878078e-16
+PASS focused warp matrix: 14 cases, max_abs=7.77156117238e-16
+PASS dense direct/tiled: particles=3, shared_stencils=1, steps=3, sort=off, max_abs=0
+PASS dense direct/tiled: particles=5, shared_stencils=1, steps=3, sort=off, max_abs=1.94289029309e-16
+PASS dense direct/tiled: particles=17, shared_stencils=1, steps=3, sort=off, max_abs=1.66533453694e-16
+PASS dense direct/tiled: particles=31, shared_stencils=1, steps=3, sort=off, max_abs=1.38777878078e-16
+PASS dense direct/tiled: particles=32, shared_stencils=1, steps=3, sort=off, max_abs=1.66533453694e-16
+PASS dense direct/tiled: particles=33, shared_stencils=1, steps=3, sort=off, max_abs=1.16631354639e-16
+PASS dense warp matrix: 6 cases, max_abs=1.94289029309e-16
+PASS fine invariants: frames=60, steps=2751, sort_interval=10, tiling=default, peak_particles=2888, growth_frames=0, decrease_frames=0
+
+validate-fine-unfused.log
+PASS graph transitions: flags, profiling, sort/merge scheduling, empty state
+PASS fine CPU comparison: 40 fixed steps, max_abs=3.33338144681e-16, max_tolerance_fraction=1.11112714894e-06
+PASS layout roundtrip: cases=15, fields=12, max_count=257, exact_bits=1
+PASS layout sort permutation: cases=12, fields=12, max_count=257, max_abs=5.55111512313e-17
+PASS layout mixed compaction: input=273, survivors=261, merged=3, output=264, max_abs=6.93889390391e-18
+PASS layout regression suite: checks=3
+PASS wide stencil CPU comparison: levels=5, particles=1, support=10x10, steps=2, sort=off, max_abs=1.01643953935e-19
+PASS direct/tiled: 3645 stressed interface particles, 6 steps, max_abs=3.5527136788e-15
+PASS focused direct/tiled: particles=1, order=forward, stencil_layouts=1, transfer_levels=1, steps=3, sort=off, max_abs=0
+PASS focused direct/tiled: particles=1, order=reverse, stencil_layouts=1, transfer_levels=1, steps=3, sort=off, max_abs=0
+PASS focused direct/tiled: particles=7, order=forward, stencil_layouts=2, transfer_levels=1, steps=3, sort=off, max_abs=3.33066907388e-16
+PASS focused direct/tiled: particles=7, order=reverse, stencil_layouts=2, transfer_levels=1, steps=3, sort=off, max_abs=1.66533453694e-16
+PASS focused direct/tiled: particles=31, order=forward, stencil_layouts=2, transfer_levels=1, steps=3, sort=off, max_abs=5.55111512313e-16
+PASS focused direct/tiled: particles=31, order=reverse, stencil_layouts=2, transfer_levels=1, steps=3, sort=off, max_abs=7.77156117238e-16
+PASS focused direct/tiled: particles=32, order=forward, stencil_layouts=2, transfer_levels=1, steps=3, sort=off, max_abs=5.55111512313e-16
+PASS focused direct/tiled: particles=32, order=reverse, stencil_layouts=2, transfer_levels=1, steps=3, sort=off, max_abs=7.77156117238e-16
+PASS focused direct/tiled: particles=33, order=forward, stencil_layouts=2, transfer_levels=1, steps=3, sort=off, max_abs=3.33066907388e-16
+PASS focused direct/tiled: particles=33, order=reverse, stencil_layouts=2, transfer_levels=1, steps=3, sort=off, max_abs=4.4408920985e-16
+PASS focused direct/tiled: particles=63, order=forward, stencil_layouts=2, transfer_levels=1, steps=3, sort=off, max_abs=1.45716771982e-16
+PASS focused direct/tiled: particles=63, order=reverse, stencil_layouts=2, transfer_levels=1, steps=3, sort=off, max_abs=1.38777878078e-16
+PASS focused direct/tiled: particles=65, order=forward, stencil_layouts=2, transfer_levels=1, steps=3, sort=off, max_abs=1.45716771982e-16
+PASS focused direct/tiled: particles=65, order=reverse, stencil_layouts=2, transfer_levels=1, steps=3, sort=off, max_abs=2.22044604925e-16
+PASS focused warp matrix: 14 cases, max_abs=7.77156117238e-16
+PASS dense direct/tiled: particles=3, shared_stencils=1, steps=3, sort=off, max_abs=0
+PASS dense direct/tiled: particles=5, shared_stencils=1, steps=3, sort=off, max_abs=1.94289029309e-16
+PASS dense direct/tiled: particles=17, shared_stencils=1, steps=3, sort=off, max_abs=1.66533453694e-16
+PASS dense direct/tiled: particles=31, shared_stencils=1, steps=3, sort=off, max_abs=1.38777878078e-16
+PASS dense direct/tiled: particles=32, shared_stencils=1, steps=3, sort=off, max_abs=1.66533453694e-16
+PASS dense direct/tiled: particles=33, shared_stencils=1, steps=3, sort=off, max_abs=1.38777878078e-16
+PASS dense warp matrix: 6 cases, max_abs=1.94289029309e-16
+PASS fine invariants: frames=60, steps=2751, sort_interval=10, tiling=default, peak_particles=2888, growth_frames=0, decrease_frames=0
+

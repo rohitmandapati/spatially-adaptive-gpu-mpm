@@ -69,6 +69,10 @@ class GpuWaterSim {
   int* deviceCount_ = nullptr;          // particle count on the GPU, for appends in split
   int count_ = 0, capacity_ = 0;
   int steps_ = 0;
+  int particleBlocks_ = 1;
+  int mergeCoordBits_ = 0, mergeKeyBits_ = 64;
+  unsigned long long noMerge_ = ~0ull;
+  unsigned int* blocksDone_ = nullptr;
   bool profile_ = false;
   bool fusedDt_ = true, checkFusedDt_ = false, vmaxValid_ = false;
   real vmaxCache_ = 0;

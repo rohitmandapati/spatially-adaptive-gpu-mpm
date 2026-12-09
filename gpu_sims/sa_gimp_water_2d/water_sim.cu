@@ -29,6 +29,7 @@ static_assert(sizeof(gpu::Node) == sizeof(GridNode), "gpu::Node must match GridN
 namespace {
 
 constexpr int kThreads = 256;
+constexpr int kG2PThreads = 64;
 constexpr int kP2GThreads = MPM_P2G_THREADS;
 constexpr int kMergeInterval = 20;  // steps between merge passes, as on the CPU
 
@@ -318,15 +319,14 @@ __device__ __forceinline__ void gatherG2PNode(const DeviceGrid& g, int level, in
 }
 #endif
 
-// One thread per particle; gathers from the grid, no atomics. (WaterSim::gridToParticles)
+// Grid-stride G2P: each lane keeps its maximum speed across all visited particles.
 __global__ void gridToParticlesKernel(DeviceGrid g, Params P, gpu::ParticleSoA particles,
                                       int count, real dt, unsigned long long* maxSpeedBits, bool fusedDt,
                                       const int* liveCount = nullptr, const real* liveDt = nullptr) {
   if (liveCount) count = *liveCount;
   if (liveDt) dt = *liveDt;
-  const int k = blockIdx.x * blockDim.x + threadIdx.x;
   real speed = 0;
-  if (k < count) {
+  for (int k = blockIdx.x * blockDim.x + threadIdx.x; k < count; k += gridDim.x * blockDim.x) {
   gpu::Particle p = particles.load(k);
 #if MPM_COMPACT_G2P
   const CompactStencil s = compactStencilFor(g, p);
@@ -386,7 +386,7 @@ __global__ void gridToParticlesKernel(DeviceGrid g, Params P, gpu::ParticleSoA p
   p.x.x = fmin(fmax(p.x.x, margin), 1 - margin);
   p.x.y = fmin(fmax(p.x.y, margin), 1 - margin);
   particles.storeDynamic(k, p);
-  if (fusedDt) speed = hypot(p.v.x, p.v.y);
+  if (fusedDt) speed = fmax(speed, hypot(p.v.x, p.v.y));
   }
   // Inactive tail lanes participate with zero, so the whole warp can reduce.
   if (fusedDt) {
@@ -399,11 +399,8 @@ __global__ void gridToParticlesKernel(DeviceGrid g, Params P, gpu::ParticleSoA p
 
 // Split into 2x2 children: reuse slot k for child 0 and append the other three.
 // Further refinement happens on the next pass.
-__global__ void splitKernel(DeviceGrid g, gpu::ParticleSoA particles, int count, int* deviceCount,
-                            int capacity, const int* passCount = nullptr) {
-  if (passCount) count = min(*passCount, capacity);
-  const int k = blockIdx.x * blockDim.x + threadIdx.x;
-  if (k >= count) return;
+__device__ void splitOne(DeviceGrid g, gpu::ParticleSoA particles, int k,
+                         int* deviceCount, int capacity) {
   const gpu::Particle p = particles.load(k);
   if (p.type >= g.leafLevelAt(p.x)) return;
 
@@ -419,6 +416,29 @@ __global__ void splitKernel(DeviceGrid g, gpu::ParticleSoA particles, int count,
   for (int c = 0; c < 4; c++) {
     child.x = p.x + offsets[c];
     particles.store(c == 0 ? k : slot + c - 1, child);
+  }
+}
+
+// All threads must participate, including lanes with no particle.
+// Publish their writes before the last block updates the next pass count.
+__device__ bool lastBlockDone(unsigned int* completed) {
+  __shared__ bool last;
+  __threadfence();
+  __syncthreads();
+  if (threadIdx.x == 0) last = atomicAdd(completed, 1u) == gridDim.x - 1;
+  __syncthreads();
+  return last;
+}
+
+__global__ void splitKernel(DeviceGrid g, gpu::ParticleSoA particles, int count, int* deviceCount,
+    int capacity, int* passCount = nullptr, unsigned int* completed = nullptr) {
+  if (passCount) count = min(*passCount, capacity);
+  const int k = blockIdx.x * blockDim.x + threadIdx.x;
+  if (k < count) splitOne(g, particles, k, deviceCount, capacity);
+  if (completed && lastBlockDone(completed) && threadIdx.x == 0) {
+    *completed = 0;
+    if (*deviceCount > capacity) { deviceCount[1] = 1; *deviceCount = count; }
+    *passCount = *deviceCount;
   }
 }
 
@@ -453,25 +473,24 @@ __global__ void gatherParticlesKernel(gpu::ParticleSoA src, const int* sortedIds
   if (k < count) dst.store(destinationOffset + k, src.load(sortedIds[k]));
 }
 
-constexpr unsigned long long kNoMerge = ~0ull;
-
-// Merge key: the particle's level-`type` cell, or kNoMerge if it is not finer than its
+// Merge key: the particle's level-`type` cell, or noMerge if it is not finer than its
 // leaf. Same key as WaterSim::mergeParticles. Also seeds the ids and keep flags.
 __global__ void mergeKeysKernel(DeviceGrid g, gpu::ParticleSoA particles, int count,
-                                unsigned long long* keys, int* ids, unsigned char* keep, const int* liveCount = nullptr) {
+                                unsigned long long* keys, int* ids, unsigned char* keep, int coordBits,
+                                unsigned long long noMerge, const int* liveCount = nullptr) {
   const int k = blockIdx.x * blockDim.x + threadIdx.x;
   if (k >= count) return;
-  if (liveCount && k >= *liveCount) { keys[k] = kNoMerge; ids[k] = k; keep[k] = 0; return; }
+  if (liveCount && k >= *liveCount) { keys[k] = noMerge; ids[k] = k; keep[k] = 0; return; }
   const int type = particles.type[k];
   const Vec2 x(particles.x[k], particles.y[k]);
   ids[k] = k;
   keep[k] = 1;
   if (type == 0 || type <= g.leafLevelAt(x)) {
-    keys[k] = kNoMerge;
+    keys[k] = noMerge;
     return;
   }
   const real dx = g.dx(type);
-  keys[k] = ((unsigned long long)type << 48) | ((unsigned long long)(x.x / dx) << 24) |
+  keys[k] = ((unsigned long long)type << (2 * coordBits)) | ((unsigned long long)(x.x / dx) << coordBits) |
             (unsigned long long)(x.y / dx);
 }
 
@@ -481,9 +500,9 @@ __global__ void mergeKeysKernel(DeviceGrid g, gpu::ParticleSoA particles, int co
 __global__ void mergeRunsKernel(gpu::ParticleSoA particles, const unsigned long long* runKeys,
                                 const int* runCounts, const int* runOffsets, const int* numRuns,
                                 const int* sortedIds, gpu::ParticleSoA merged,
-                                unsigned char* mergedFlag, unsigned char* keep) {
+                                unsigned char* mergedFlag, unsigned char* keep, unsigned long long noMerge) {
   const int r = blockIdx.x * blockDim.x + threadIdx.x;
-  if (r >= *numRuns || runKeys[r] == kNoMerge) return;
+  if (r >= *numRuns || runKeys[r] == noMerge) return;
   const int first = runOffsets[r];
   for (int s = first; s + 4 <= first + runCounts[r]; s += 4) {
     gpu::Particle m;
@@ -512,10 +531,6 @@ __global__ void gatherLiveKernel(gpu::ParticleSoA src, const int* ids, const int
                                  gpu::ParticleSoA dst, const int* offset, int capacity) {
   const int k = blockIdx.x * blockDim.x + threadIdx.x;
   if (k < min(*count, capacity)) dst.store((offset ? *offset : 0) + k, src.load(ids[k]));
-}
-
-__global__ void checkCapacityKernel(int* count, int* overflow, const int* previous, int capacity) {
-  if (*count > capacity) { *overflow = 1; *count = min(*previous, capacity); }
 }
 
 __global__ void finishMergeKernel(int* count, const int* kept, const int* added) {
@@ -547,9 +562,14 @@ __global__ void phaseEndKernel(const unsigned long long* starts, real* times, in
 }
 
 #if CUDART_VERSION >= 13000
-__global__ void chooseFrameStepKernel(cudaGraphConditionalHandle choice, gpu::FrameState* frame,
+__global__ void chooseFrameStepKernel(cudaGraphConditionalHandle choice, cudaGraphConditionalHandle loop,
+    gpu::FrameState* frame, const int* overflow, bool finish,
     real* dt, unsigned long long* speedBits, const real* checkedSpeed, bool fused, bool verify,
     real soundSpeed, real cflDx, real viscDt) {
+  if (finish) { frame->t += *dt; ++frame->steps; }
+  const bool active = frame->t < frame->duration && !frame->error && !*overflow;
+  cudaGraphSetConditional(loop, active);
+  if (!active) return;
   if (!fused) *speedBits = __double_as_longlong(*checkedSpeed);
   const real speed = __longlong_as_double(*speedBits);
   if (verify && speed != *checkedSpeed) frame->error = 1;
@@ -558,13 +578,6 @@ __global__ void chooseFrameStepKernel(cudaGraphConditionalHandle choice, gpu::Fr
   const bool merge = (frame->steps + 1) % kMergeInterval == 0;
   const bool sort = frame->sortInterval > 0 && (frame->steps + 1) % frame->sortInterval == 0;
   cudaGraphSetConditional(choice, int(merge) * 2 + int(sort));
-}
-
-__global__ void finishFrameStepKernel(cudaGraphConditionalHandle loop, gpu::FrameState* frame,
-                                      const real* dt, const int* overflow) {
-  frame->t += *dt;
-  ++frame->steps;
-  cudaGraphSetConditional(loop, frame->t < frame->duration && !frame->error && !*overflow);
 }
 
 cudaGraph_t conditionalBody(cudaGraphNode_t* node, cudaGraph_t graph,
@@ -713,6 +726,20 @@ GpuWaterSim::GpuWaterSim(const AdaptiveGrid& grid, const WaterParams& params, re
       throw std::runtime_error("Particle capacity exceeds the supported index range");
     count_ = int(particles.size());
     capacity_ = std::max(1, int(particles.size() * multiplier));
+    auto bitWidth = [](unsigned v) {
+      int bits = 0;
+      do { ++bits; v >>= 1; } while (v);
+      return bits;
+    };
+    // Reserve an all-ones key above every valid (type, x, y) tuple.
+    mergeCoordBits_ = bitWidth(unsigned(grid_.res(grid_.finestLevel())));
+    mergeKeyBits_ = 2 * mergeCoordBits_ + bitWidth(unsigned(grid_.numLevels));
+    if (mergeKeyBits_ >= 64) throw std::runtime_error("Merge key exceeds supported bit width");
+    noMerge_ = (1ull << mergeKeyBits_) - 1;
+    int device = 0, sms = 0;
+    check(cudaGetDevice(&device));
+    check(cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, device));
+    particleBlocks_ = std::max(1, 2 * sms);
     particles_ = allocateParticles(capacity_);
     check(cudaMalloc(&deviceCount_, sizeof(DeviceScalars)));
     check(cudaMemset(deviceCount_, 0, sizeof(DeviceScalars)));
@@ -721,6 +748,8 @@ GpuWaterSim::GpuWaterSim(const AdaptiveGrid& grid, const WaterParams& params, re
     check(cudaMalloc(&maxSpeed_, sizeof(real)));
     check(cudaMalloc(&dtDevice_, sizeof(real)));
     check(cudaMalloc(&passCount_, sizeof(int)));
+    check(cudaMalloc(&blocksDone_, sizeof(unsigned int)));
+    check(cudaMemset(blocksDone_, 0, sizeof(unsigned int)));
     check(cudaMalloc(&keptCount_, sizeof(int)));
     check(cudaMallocHost(&scalarsHost_, sizeof(DeviceScalars)));
     check(cudaMallocHost(&dtHost_, sizeof(real)));
@@ -770,6 +799,7 @@ void GpuWaterSim::releaseResources() noexcept {
   cudaFree(passCount_);
   cudaFree(keptCount_);
   cudaFreeHost(scalarsHost_);
+  cudaFree(blocksDone_);
   cudaFree(frameState_); cudaFreeHost(frameHost_);
   cudaFree(phaseStarts_); cudaFree(phaseMs_);
   if (graphStream_) cudaStreamDestroy(graphStream_);
@@ -974,29 +1004,29 @@ cudaGraph_t GpuWaterSim::captureStepGraph(bool merge, bool sort, bool frame, Ste
     phase(kUpdateGrid, [&] { updateGrid(0, graphStream_); });
     phase(kProlong, [&] { prolongToGhosts(graphStream_); });
     phase(kG2P, [&] {
-      gridToParticlesKernel<<<blocks(capacity_), kThreads, 0, graphStream_>>>(grid_, params_,
+      gridToParticlesKernel<<<particleBlocks_, kG2PThreads, 0, graphStream_>>>(grid_, params_,
         particles_, capacity_, 0, maxSpeedBits_, fusedDt_, deviceCount_, dtDevice_);
     });
     phase(kSplit, [&] {
-      for (int pass = 0; pass < grid_.numLevels - 1; ++pass) {
+      if (grid_.numLevels > 1)
         check(cudaMemcpyAsync(passCount_, deviceCount_, sizeof(int), cudaMemcpyDeviceToDevice, graphStream_));
+      for (int pass = 0; pass < grid_.numLevels - 1; ++pass) {
         splitKernel<<<blocks(capacity_), kThreads, 0, graphStream_>>>(
-          grid_, particles_, capacity_, deviceCount_, capacity_, passCount_);
-        checkCapacityKernel<<<1, 1, 0, graphStream_>>>(deviceCount_, deviceCount_ + 1, passCount_, capacity_);
+          grid_, particles_, capacity_, deviceCount_, capacity_, passCount_, blocksDone_);
       }
     });
     if (merge) phase(kMerge, [&] {
       mergeKeysKernel<<<blocks(capacity_), kThreads, 0, graphStream_>>>(
-        grid_, particles_, capacity_, keys_, ids_, keep_, deviceCount_);
+        grid_, particles_, capacity_, keys_, ids_, keep_, mergeCoordBits_, noMerge_, deviceCount_);
       check(cub::DeviceRadixSort::SortPairs(scratch_, scratchBytes_, keys_, sortedKeys_, ids_,
-        sortedIds_, capacity_, 0, 64, graphStream_));
+        sortedIds_, capacity_, 0, mergeKeyBits_, graphStream_));
       check(cudaMemsetAsync(runCounts_, 0, capacity_ * sizeof(int), graphStream_));
       check(cub::DeviceRunLengthEncode::Encode(scratch_, scratchBytes_, sortedKeys_, runKeys_,
         runCounts_, numRuns_, capacity_, graphStream_));
       check(cub::DeviceScan::ExclusiveSum(scratch_, scratchBytes_, runCounts_, runOffsets_, capacity_, graphStream_));
       check(cudaMemsetAsync(mergedFlag_, 0, capacity_, graphStream_));
       mergeRunsKernel<<<blocks(capacity_), kThreads, 0, graphStream_>>>(particles_, runKeys_,
-        runCounts_, runOffsets_, numRuns_, sortedIds_, merged_, mergedFlag_, keep_);
+        runCounts_, runOffsets_, numRuns_, sortedIds_, merged_, mergedFlag_, keep_, noMerge_);
       check(cub::DeviceSelect::Flagged(scratch_, scratchBytes_, ids_, keep_, sortedIds_,
         keptCount_, capacity_, graphStream_));
       gatherLiveKernel<<<blocks(capacity_), kThreads, 0, graphStream_>>>(particles_, sortedIds_,
@@ -1069,22 +1099,25 @@ void GpuWaterSim::buildFrameGraph() {
   }
   check(cudaStreamEndCapture(graphStream_, &prep));
   cudaGraphNode_t prepNode;
-  check(cudaGraphAddChildGraphNode(&prepNode, body, nullptr, 0, prep));
-  cudaGraphDestroy(prep);
+  check(cudaGraphAddChildGraphNode(&prepNode, graph, nullptr, 0, prep));
 
   real sound = std::sqrt(params_.bulkModulus * params_.gamma / params_.density);
   real dx = grid_.dx(grid_.finestLeafLevel), cflDx = params_.cfl * dx;
   real visc = .25 * params_.density * dx * dx / std::max<real>(params_.viscosity, 1e-12);
-  void* args[] = {&choice, &frameState_, &dtDevice_, &maxSpeedBits_, &maxSpeed_,
+  // Prepare the first step outside the loop; each tail prepares the next step.
+  bool finishStep = false;
+  int* overflow = deviceCount_ + 1;
+  void* args[] = {&choice, &loop, &frameState_, &overflow, &finishStep, &dtDevice_, &maxSpeedBits_, &maxSpeed_,
                   &fusedDt_, &checkFusedDt_, &sound, &cflDx, &visc};
   cudaKernelNodeParams kp{};
   kp.func = (void*)chooseFrameStepKernel; kp.gridDim = dim3(1); kp.blockDim = dim3(1);
   kp.kernelParams = args;
   cudaGraphNode_t chooseNode;
-  check(cudaGraphAddKernelNode(&chooseNode, body, &prepNode, 1, &kp));
+  check(cudaGraphAddKernelNode(&chooseNode, graph, &prepNode, 1, &kp));
+  check(cudaGraphAddDependencies(graph, &chooseNode, &loopNode, nullptr, 1));
   cudaGraphNode_t selected;
   cudaGraph_t branches[4];
-  conditionalBody(&selected, body, &chooseNode, 1, choice, cudaGraphCondTypeSwitch, 4, branches);
+  conditionalBody(&selected, body, nullptr, 0, choice, cudaGraphCondTypeSwitch, 4, branches);
   for (int i = 0; i < 4; ++i) {
     StepGraph unused;
     cudaGraph_t child = captureStepGraph(i / 2, i % 2, true, unused);
@@ -1101,11 +1134,11 @@ void GpuWaterSim::buildFrameGraph() {
     check(cudaGraphAddChildGraphNode(&childNode, branches[i], first ? &first : nullptr, first ? 1 : 0, child));
     cudaGraphDestroy(child);
   }
-  int* overflow = deviceCount_ + 1;
-  void* endArgs[] = {&loop, &frameState_, &dtDevice_, &overflow};
-  kp.func = (void*)finishFrameStepKernel; kp.kernelParams = endArgs;
-  cudaGraphNode_t finish;
-  check(cudaGraphAddKernelNode(&finish, body, &selected, 1, &kp));
+  cudaGraphNode_t nextPrep, finish;
+  check(cudaGraphAddChildGraphNode(&nextPrep, body, &selected, 1, prep));
+  cudaGraphDestroy(prep);
+  finishStep = true;
+  check(cudaGraphAddKernelNode(&finish, body, &nextPrep, 1, &kp));
   const auto result = cudaGraphInstantiate(&frameExec_, graph, 0);
   cudaGraphDestroy(graph); check(result);
 #endif
@@ -1139,7 +1172,7 @@ void GpuWaterSim::advanceFrameGraph(real frameDt) {
 
 void GpuWaterSim::gridToParticles(real dt) {
   if (count_ == 0) return;
-  gridToParticlesKernel<<<blocks(count_), kThreads>>>(grid_, params_, particles_, count_, dt, maxSpeedBits_, fusedDt_);
+  gridToParticlesKernel<<<std::min((count_ + kG2PThreads - 1) / kG2PThreads, particleBlocks_), kG2PThreads>>>(grid_, params_, particles_, count_, dt, maxSpeedBits_, fusedDt_);
   checkLaunch();
 }
 
@@ -1174,17 +1207,17 @@ void GpuWaterSim::splitParticles() {
 void GpuWaterSim::mergeParticles() {
   if (count_ == 0) return;
   const int n = count_;
-  mergeKeysKernel<<<blocks(n), kThreads>>>(grid_, particles_, n, keys_, ids_, keep_);
+  mergeKeysKernel<<<blocks(n), kThreads>>>(grid_, particles_, n, keys_, ids_, keep_, mergeCoordBits_, noMerge_);
   checkLaunch();
   check(cub::DeviceRadixSort::SortPairs(scratch_, scratchBytes_, keys_, sortedKeys_, ids_,
-                                        sortedIds_, n));
+                                        sortedIds_, n, 0, mergeKeyBits_));
   check(cub::DeviceRunLengthEncode::Encode(scratch_, scratchBytes_, sortedKeys_, runKeys_,
                                            runCounts_, numRuns_, n));
   check(cub::DeviceScan::ExclusiveSum(scratch_, scratchBytes_, runCounts_, runOffsets_, n));
 
   check(cudaMemset(mergedFlag_, 0, n));
   mergeRunsKernel<<<blocks(n), kThreads>>>(particles_, runKeys_, runCounts_, runOffsets_,
-                                           numRuns_, sortedIds_, merged_, mergedFlag_, keep_);
+                                           numRuns_, sortedIds_, merged_, mergedFlag_, keep_, noMerge_);
   checkLaunch();
 
   // Reuse sortedIds_ after mergeRunsKernel; ids_ remains the original 0..n-1.

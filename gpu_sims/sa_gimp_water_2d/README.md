@@ -35,9 +35,11 @@ python3 make_apng.py frames_adaptive gpu_adaptive.png 60
 - Particle and grid SoA store each scalar field contiguously.
 - Warp P2G combines contributions from lanes with matching stencils before global atomics.
 - Compact G2P uses scalar stencil weights, with full-support fallback for wide stencils.
-- P2G uses 128 threads per block; G2P also computes the maximum speed for the next time step.
+- P2G uses 128 threads per block. G2P uses 64-thread grid-stride blocks and also
+  computes the maximum speed for the next time step.
 - Particles are sorted by level and Morton cell order every 10 substeps.
 - CUDA graphs capture each substep, including split/merge and sorting.
+- Packed merge keys reduce radix-sort work; fused bookkeeping removes extra launches.
 
 CMake defaults: `MPM_COMPACT_G2P=ON`, `MPM_P2G_THREADS=128`, `MPM_GRID_LAYOUT=SOA`.
 Use `-DMPM_GRID_LAYOUT=AOS` for the grid layout control. Direct `nvcc` builds also
@@ -45,15 +47,18 @@ default to grid SoA; `-DMPM_GRID_SOA=0` selects AoS.
 
 ## Performance
 
-On spark1, adaptive base 64 takes **43.4 ms/frame**, down from 46.8 before grid SoA.
-These are medians of three 40-frame trials, excluding the first five frames,
-downloads and rendering. [Measurements and validation](benchmarks/frame-grid/README.md).
+On spark1, adaptive base 64 takes **42.55 ms/frame**, versus 43.42 for the previous
+combined version (**2.0% faster**). With optional full-frame graphs, it takes
+**42.29 ms/frame**, versus 43.57 (**3.0% faster**). These are medians of five
+40-frame trials, excluding the first five frames, downloads and rendering.
+[Measurements, diagnosis and validation](benchmarks/jacob-retest/README.md).
 
-![Cumulative performance](benchmarks/frame-grid/grid.svg)
+![Performance](benchmarks/jacob-retest/performance.svg)
 
-Jacob’s optional full-frame loop measures 43.5 ms/frame with grid SoA, with no clear
-speedup in this scene. It remains opt-in: `synccheck` reports divergent warps in CUB
-inside conditional graphs. The benchmark directory includes a standalone reproducer.
+Full-frame graphs remain opt-in (`--frame-graph`): `synccheck` reports divergent
+warps in CUB inside conditional graphs. The
+[earlier integration benchmark](benchmarks/frame-grid/README.md) includes a
+standalone reproducer.
 
 Earlier results: [SoA and transfers](benchmarks/README.md),
 [Hari’s fused reduction and grid graphs](benchmarks/hari-integration/README.md),
