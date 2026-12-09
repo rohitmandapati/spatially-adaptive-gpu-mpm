@@ -1,0 +1,5 @@
+/home/rohitm06/cs599a1/spatially-adaptive-gpu-mpm/gpu_sims/sa_gimp_water_2d/build-v100-grid-soa/CMakeFiles/sa_gimp_water.dir
+/home/rohitm06/cs599a1/spatially-adaptive-gpu-mpm/gpu_sims/sa_gimp_water_2d/build-v100-grid-soa/CMakeFiles/grid_layout_check.dir
+/home/rohitm06/cs599a1/spatially-adaptive-gpu-mpm/gpu_sims/sa_gimp_water_2d/build-v100-grid-soa/CMakeFiles/test.dir
+/home/rohitm06/cs599a1/spatially-adaptive-gpu-mpm/gpu_sims/sa_gimp_water_2d/build-v100-grid-soa/CMakeFiles/edit_cache.dir
+/home/rohitm06/cs599a1/spatially-adaptive-gpu-mpm/gpu_sims/sa_gimp_water_2d/build-v100-grid-soa/CMakeFiles/rebuild_cache.dir

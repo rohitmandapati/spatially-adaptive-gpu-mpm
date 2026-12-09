@@ -1,0 +1,11 @@
+device=Tesla V100-PCIE-32GB
+compute_capability=7.0
+grid_layout=AoS
+compact_g2p=1
+p2g_threads=128
+warp_p2g=on
+sort=on
+profile=on
+mode=adaptive
+base_res=64
+frames=30
