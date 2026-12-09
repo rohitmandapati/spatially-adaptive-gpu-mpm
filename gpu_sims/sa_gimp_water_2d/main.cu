@@ -47,7 +47,8 @@ int main(int argc, char** argv) {
   int frames = 300;
   std::string mode = "adaptive";  // adaptive | coarse | fine
   std::string out, csvPath;
-  bool render = true, compare = false;
+  bool render = true, compare = false, cpuOnly = false, sort = true, profile = false, tiling = true;
+  int base = scene::kBaseRes;
   for (int a = 1; a < argc; a++) {
     if (!std::strcmp(argv[a], "-n") && a + 1 < argc) frames = std::atoi(argv[++a]);
     else if (!std::strcmp(argv[a], "--mode") && a + 1 < argc) mode = argv[++a];
@@ -55,13 +56,23 @@ int main(int argc, char** argv) {
     else if (!std::strcmp(argv[a], "--csv") && a + 1 < argc) csvPath = argv[++a];
     else if (!std::strcmp(argv[a], "--no-render")) render = false;
     else if (!std::strcmp(argv[a], "--compare")) compare = true;
+    else if (!std::strcmp(argv[a], "--cpu-only")) cpuOnly = true;
+    else if (!std::strcmp(argv[a], "--no-sort")) sort = false;
+    else if (!std::strcmp(argv[a], "--no-tiling")) tiling = false;
+    else if (!std::strcmp(argv[a], "--profile")) profile = true;
+    else if (!std::strcmp(argv[a], "--base-res") && a + 1 < argc) base = std::atoi(argv[++a]);
     else {
       std::printf("usage: %s [-n frames] [--mode adaptive|coarse|fine] [--out DIR] [--csv FILE] "
-                  "[--no-render] [--compare]\n"
+                  "[--no-render] [--compare] [--cpu-only] [--no-sort] [--no-tiling] [--profile] [--base-res N]\n"
                   "  --out DIR    frame directory (default frames_<mode>)\n"
                   "  --csv FILE   write per-frame timings (frame,particles,gpu_ms,cpu_ms)\n"
                   "  --no-render  skip writing frames\n"
-                  "  --compare    also run the CPU sim and print its stats each frame\n",
+                  "  --compare    also run the CPU sim and print its stats each frame\n"
+                  "  --cpu-only   run only the CPU sim (no GPU needed); csv gpu_ms is left empty\n"
+                  "  --profile    add per-phase GPU ms columns to the csv (CUDA events)\n"
+                  "  --no-tiling  use the baseline global-atomic P2G kernel (GPU)\n"
+                  "  --no-sort    disable the periodic spatial sort of particles (GPU)\n"
+                  "  --base-res N coarsest cells per side (default 64); N=128 gives ~4x the particles\n",
                   argv[0]);
       return 1;
     }
@@ -74,7 +85,7 @@ int main(int argc, char** argv) {
 
   try {
     // Grid and particles exactly as in the CPU main.cpp.
-    const int baseRes = mode == "fine" ? scene::kBaseRes << (scene::kLevels - 1) : scene::kBaseRes;
+    const int baseRes = mode == "fine" ? base << (scene::kLevels - 1) : base;
     const int levels = mode == "adaptive" ? scene::kLevels : 1;
     AdaptiveGrid grid(baseRes, levels);
     const real finestDx = grid.dx(grid.finestLevel());
@@ -89,11 +100,31 @@ int main(int argc, char** argv) {
     cpu.addBlock(Vec2(scene::kBlockLo[0], scene::kBlockLo[1]),
                  Vec2(scene::kBlockHi[0], scene::kBlockHi[1]));
 
+    if (cpuOnly) {
+      const real frameDt = 1.0 / 60;
+      std::ofstream csv(csvPath);
+      csv << "mode,frame,steps,particles,gpu_ms,cpu_ms\n";
+      for (int f = 0; f < frames; f++) {
+        const auto c0 = std::chrono::steady_clock::now();
+        cpu.advance(frameDt);
+        const double cms =
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - c0).count();
+        print("cpu", f, cpu.steps(), cpu.particles().size(), stats(cpu.particles()), cms);
+        csv << mode << ',' << f << ',' << cpu.steps() << ',' << cpu.particles().size() << ",," << cms << '\n';
+        csv.flush();
+        std::fflush(stdout);
+      }
+      return 0;
+    }
+
     cudaDeviceProp device{};
     gpu::check(cudaGetDeviceProperties(&device, 0));
     std::printf("GPU: %s, mode %s, %zu particles\n", device.name, mode.c_str(),
                 cpu.particles().size());
     GpuWaterSim sim(grid, WaterParams{}, scene::kWall, cpu.particles());
+    if (!sort) sim.setSortInterval(0);
+    sim.enableProfile(profile);
+    sim.setTiling(tiling);
 
     if (render) std::filesystem::create_directories(out);
     const real frameDt = 1.0 / 60;
@@ -101,7 +132,10 @@ int main(int argc, char** argv) {
     std::ofstream csv;
     if (!csvPath.empty()) {
       csv.open(csvPath);
-      csv << "mode,frame,steps,particles,gpu_ms,cpu_ms\n";  // cpu_ms empty without --compare
+      csv << "mode,frame,steps,particles,gpu_ms,cpu_ms";  // cpu_ms empty without --compare
+      if (profile)
+        for (int p = 0; p < GpuWaterSim::kNumPhases; p++) csv << ",ms_" << GpuWaterSim::phaseName(p);
+      csv << '\n';
     }
 
     for (int f = 0; f < frames; f++) {
@@ -130,6 +164,8 @@ int main(int argc, char** argv) {
       }
       if (csv.is_open()) {
         if (compare) csv << cms;
+        if (profile)
+          for (double t : sim.takeProfile()) csv << ',' << t;
         csv << '\n';
         csv.flush();
       }

@@ -1,6 +1,7 @@
 #pragma once
 // GPU port of WaterSim (cpu_sims/sa_gimp_water_2d/water_sim.h): weakly compressible
 // water on an adaptive GIMP grid, explicit symplectic Euler.
+#include <array>
 #include <vector>
 #include "adaptive_grid.h"
 #include "device_grid.cuh"
@@ -22,8 +23,19 @@ class GpuWaterSim {
   int count() const { return count_; }
   int capacity() const { return capacity_; }
   int steps() const { return steps_; }
+  // Per-phase GPU timing (CUDA events) for the profile plot; off by default.
+  enum Phase { kStableDt, kClearGrid, kP2G, kRestrict, kUpdateGrid, kProlong, kG2P, kSplit,
+               kMerge, kSort, kNumPhases };
+  static const char* phaseName(int p);
+  void enableProfile(bool on) { profile_ = on; }
+  // Sums and clears the phase times (ms) recorded since the last call; syncs the device.
+  std::array<double, kNumPhases> takeProfile();
+  void setTiling(bool on) { tiling_ = on; }
+  void setSortInterval(int steps) { sortInterval_ = steps; }  // 0 disables the spatial sort
 
  private:
+  template <class F> void timed(Phase phase, F&& f);
+  void releaseResources() noexcept;
   real stableDt();
   void particlesToGrid();
   void restrictToReal();
@@ -32,13 +44,21 @@ class GpuWaterSim {
   void gridToParticles(real dt);
   void splitParticles();
   void mergeParticles();
+  void sortParticles();
 
   gpu::DeviceGrid grid_;
   gpu::Params params_;
-  gpu::Particle* particles_ = nullptr;  // capacity_ slots, first count_ in use
+  gpu::ParticleSoA particles_;  // capacity_ per array; first count_ in use
   int* deviceCount_ = nullptr;          // particle count on the GPU, for appends in split
   int count_ = 0, capacity_ = 0;
   int steps_ = 0;
+  bool profile_ = false;
+  struct PhaseEvents { Phase phase; cudaEvent_t begin, end; };
+  std::vector<PhaseEvents> events_;  // grown on demand and reused; first usedEvents_ are live
+  size_t usedEvents_ = 0;
+  int sortInterval_ = 10;  // steps between spatial sorts of the particle array
+
+  bool tiling_ = true;
 
   real* speeds_ = nullptr;  // per-particle |v|, reduced in stableDt
   real* maxSpeed_ = nullptr;
@@ -46,8 +66,8 @@ class GpuWaterSim {
   size_t scratchBytes_ = 0;
 
   // Merge buffers, capacity_ entries each.
-  gpu::Particle* spare_ = nullptr;   // compaction target; swapped with particles_
-  gpu::Particle* merged_ = nullptr;  // merged particle at the sorted position of its group
+  gpu::ParticleSoA spare_;   // compaction target; swapped with particles_
+  gpu::ParticleSoA merged_;  // merged particle at the sorted position of its group
   unsigned long long *keys_ = nullptr, *sortedKeys_ = nullptr, *runKeys_ = nullptr;
   int *ids_ = nullptr, *sortedIds_ = nullptr, *runCounts_ = nullptr, *runOffsets_ = nullptr;
   unsigned char *keep_ = nullptr, *mergedFlag_ = nullptr;
