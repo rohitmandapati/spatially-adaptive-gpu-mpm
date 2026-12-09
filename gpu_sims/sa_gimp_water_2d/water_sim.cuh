@@ -7,6 +7,10 @@
 #include "device_grid.cuh"
 #include "water_sim.h"
 
+namespace gpu {
+struct FrameState { real t, duration; int steps, sortInterval, error; };
+}
+
 class GpuWaterSim {
  public:
   // Starts from the CPU sim's particles so both runs begin in the same state.
@@ -31,12 +35,14 @@ class GpuWaterSim {
   // Sums and clears the phase times (ms) recorded since the last call; syncs the device.
   std::array<double, kNumPhases> takeProfile();
   void setGraph(bool on) { useGraph_ = on; }
+  void setFrameGraph(bool on) { useFrameGraph_ = on; }
   void setFusedDt(bool on) { fusedDt_ = on; vmaxValid_ = false; }
   void checkFusedDt(bool on) { checkFusedDt_ = on; }
   void setTiling(bool on) { tiling_ = on; }
   void setSortInterval(int steps) { sortInterval_ = steps; }  // 0 disables the spatial sort
 
  private:
+  struct StepGraph;
   template <class F> void timed(Phase phase, F&& f);
   void releaseResources() noexcept;
   struct DeviceScalars { int count; int overflow; unsigned long long maxSpeedBits; };
@@ -49,6 +55,10 @@ class GpuWaterSim {
   void prolongToGhosts(cudaStream_t stream = nullptr);
   void stepGraph(real dt);
   void clearGraphs() noexcept;
+  void refreshGraphs();
+  cudaGraph_t captureStepGraph(bool merge, bool sort, bool frame, StepGraph& cached);
+  void advanceFrameGraph(real frameDt);
+  void buildFrameGraph();
   void gridToParticles(real dt);
   void splitParticles();
   void mergeParticles();
@@ -70,7 +80,12 @@ class GpuWaterSim {
   int sortInterval_ = 10;  // steps between spatial sorts of the particle array
 
   bool tiling_ = true;
-  bool useGraph_ = true;
+  bool useGraph_ = true, useFrameGraph_ = true;
+  cudaGraphExec_t frameExec_ = nullptr;
+  gpu::FrameState *frameState_ = nullptr, *frameHost_ = nullptr;
+  unsigned long long* phaseStarts_ = nullptr;
+  real* phaseMs_ = nullptr;
+  bool graphCheckFused_ = false;
   real* dtDevice_ = nullptr;
   real* dtHost_ = nullptr;
   cudaStream_t graphStream_ = nullptr;

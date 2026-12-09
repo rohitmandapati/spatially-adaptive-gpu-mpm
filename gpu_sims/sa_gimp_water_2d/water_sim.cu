@@ -541,6 +541,51 @@ __global__ void liveSpeedsKernel(gpu::ParticleSoA particles, const int* count,
   if (k < capacity) speeds[k] = k < *count ? hypot(particles.vx[k], particles.vy[k]) : 0;
 }
 
+__global__ void phaseBeginKernel(unsigned long long* starts, int phase) {
+  unsigned long long now;
+  asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(now));
+  starts[phase] = now;
+}
+
+__global__ void phaseEndKernel(const unsigned long long* starts, real* times, int phase) {
+  unsigned long long now;
+  asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(now));
+  times[phase] += (now - starts[phase]) * 1e-6;
+}
+
+#if CUDART_VERSION >= 13000
+__global__ void chooseFrameStepKernel(cudaGraphConditionalHandle choice, gpu::FrameState* frame,
+    real* dt, unsigned long long* speedBits, const real* checkedSpeed, bool fused, bool verify,
+    real soundSpeed, real cflDx, real viscDt) {
+  if (!fused) *speedBits = __double_as_longlong(*checkedSpeed);
+  const real speed = __longlong_as_double(*speedBits);
+  if (verify && speed != *checkedSpeed) frame->error = 1;
+  *dt = fmin(fmin(cflDx / (soundSpeed + speed), viscDt), frame->duration - frame->t);
+  if (!isfinite(*dt) || *dt <= 0) frame->error = 2;
+  const bool merge = (frame->steps + 1) % kMergeInterval == 0;
+  const bool sort = frame->sortInterval > 0 && (frame->steps + 1) % frame->sortInterval == 0;
+  cudaGraphSetConditional(choice, int(merge) * 2 + int(sort));
+}
+
+__global__ void finishFrameStepKernel(cudaGraphConditionalHandle loop, gpu::FrameState* frame,
+                                      const real* dt, const int* overflow) {
+  frame->t += *dt;
+  ++frame->steps;
+  cudaGraphSetConditional(loop, frame->t < frame->duration && !frame->error && !*overflow);
+}
+
+cudaGraph_t conditionalBody(cudaGraphNode_t* node, cudaGraph_t graph,
+    const cudaGraphNode_t* deps, size_t n, cudaGraphConditionalHandle handle,
+    cudaGraphConditionalNodeType type, unsigned size = 1, cudaGraph_t* bodies = nullptr) {
+  cudaGraphNodeParams p{};
+  p.type = cudaGraphNodeTypeConditional;
+  p.conditional.handle = handle; p.conditional.type = type; p.conditional.size = size;
+  check(cudaGraphAddNode(node, graph, deps, nullptr, n, &p));
+  if (bodies) std::copy(p.conditional.phGraph_out, p.conditional.phGraph_out + size, bodies);
+  return p.conditional.phGraph_out[0];
+}
+#endif
+
 // Field order must match the host transpose buffers.
 constexpr size_t kParticleScalars = 11;
 std::array<real*, kParticleScalars> particleFields(const gpu::ParticleSoA& p) {
@@ -689,6 +734,10 @@ GpuWaterSim::GpuWaterSim(const AdaptiveGrid& grid, const WaterParams& params, re
     check(cudaMallocHost(&scalarsHost_, sizeof(DeviceScalars)));
     check(cudaMallocHost(&dtHost_, sizeof(real)));
     check(cudaStreamCreate(&graphStream_));
+    check(cudaMalloc(&frameState_, sizeof(gpu::FrameState)));
+    check(cudaMallocHost(&frameHost_, sizeof(gpu::FrameState)));
+    check(cudaMalloc(&phaseStarts_, kNumPhases * sizeof(unsigned long long)));
+    check(cudaMalloc(&phaseMs_, kNumPhases * sizeof(real)));
 
     const size_t n = capacity_;
     spare_ = allocateParticles(n);
@@ -730,6 +779,8 @@ void GpuWaterSim::releaseResources() noexcept {
   cudaFree(passCount_);
   cudaFree(keptCount_);
   cudaFreeHost(scalarsHost_);
+  cudaFree(frameState_); cudaFreeHost(frameHost_);
+  cudaFree(phaseStarts_); cudaFree(phaseMs_);
   if (graphStream_) cudaStreamDestroy(graphStream_);
   cudaFreeHost(dtHost_);
   cudaFree(dtDevice_);
@@ -813,6 +864,9 @@ real GpuWaterSim::stableDt() {
 }
 
 void GpuWaterSim::advance(real frameDt) {
+#if CUDART_VERSION >= 13000
+  if (useGraph_ && useFrameGraph_ && frameDt > 0) { advanceFrameGraph(frameDt); return; }
+#endif
   for (real t = 0; t < frameDt;) {
     real dtStable = 0;
     timed(kStableDt, [&] { dtStable = stableDt(); });
@@ -877,6 +931,8 @@ void GpuWaterSim::prolongToGhosts(cudaStream_t stream) {
 }
 
 void GpuWaterSim::clearGraphs() noexcept {
+  if (frameExec_) cudaGraphExecDestroy(frameExec_);
+  frameExec_ = nullptr;
   for (auto& graph : stepGraphs_) {
     if (graph.exec) cudaGraphExecDestroy(graph.exec);
     for (auto& e : graph.events) { cudaEventDestroy(e.begin); cudaEventDestroy(e.end); }
@@ -884,19 +940,25 @@ void GpuWaterSim::clearGraphs() noexcept {
   }
 }
 
-void GpuWaterSim::stepGraph(real dt) {
-  if (graphTiling_ != tiling_ || graphFused_ != fusedDt_ || graphProfile_ != profile_) {
+void GpuWaterSim::refreshGraphs() {
+  if (graphTiling_ != tiling_ || graphFused_ != fusedDt_ || graphProfile_ != profile_ ||
+      graphCheckFused_ != checkFusedDt_) {
     clearGraphs();
     graphTiling_ = tiling_; graphFused_ = fusedDt_; graphProfile_ = profile_;
+    graphCheckFused_ = checkFusedDt_;
   }
-  const bool merge = (steps_ + 1) % kMergeInterval == 0;
-  const bool sort = sortInterval_ > 0 && (steps_ + 1) % sortInterval_ == 0;
-  auto& cached = stepGraphs_[int(merge) * 2 + int(sort)];
-  *dtHost_ = dt;
-  if (!cached.exec) {
+}
+
+cudaGraph_t GpuWaterSim::captureStepGraph(bool merge, bool sort, bool frame, StepGraph& cached) {
     // Counts remain on the device. Padded CUB entries sort last and never survive selection.
     auto phase = [&](Phase p, auto work) {
       if (!profile_) { work(); return; }
+      if (frame) {
+        phaseBeginKernel<<<1, 1, 0, graphStream_>>>(phaseStarts_, p);
+        work();
+        phaseEndKernel<<<1, 1, 0, graphStream_>>>(phaseStarts_, phaseMs_, p);
+        return;
+      }
       PhaseEvents e{p, nullptr, nullptr};
       check(cudaEventCreate(&e.begin)); check(cudaEventCreate(&e.end));
       cached.events.push_back(e);
@@ -905,7 +967,7 @@ void GpuWaterSim::stepGraph(real dt) {
     };
     cudaGraph_t graph;
     check(cudaStreamBeginCapture(graphStream_, cudaStreamCaptureModeGlobal));
-    check(cudaMemcpyAsync(dtDevice_, dtHost_, sizeof(real), cudaMemcpyHostToDevice, graphStream_));
+    if (!frame) check(cudaMemcpyAsync(dtDevice_, dtHost_, sizeof(real), cudaMemcpyHostToDevice, graphStream_));
     phase(kClearGrid, [&] {
       check(cudaMemsetAsync(grid_.storage(), 0, grid_.storageBytes(), graphStream_));
     });
@@ -969,8 +1031,19 @@ void GpuWaterSim::stepGraph(real dt) {
         deviceCount_, spare_, nullptr, capacity_);
       copyLiveKernel<<<blocks(capacity_), kThreads, 0, graphStream_>>>(spare_, particles_, deviceCount_, capacity_);
     });
-    check(cudaMemcpyAsync(scalarsHost_, deviceCount_, sizeof(DeviceScalars), cudaMemcpyDeviceToHost, graphStream_));
+    if (!frame) check(cudaMemcpyAsync(scalarsHost_, deviceCount_, sizeof(DeviceScalars), cudaMemcpyDeviceToHost, graphStream_));
     check(cudaStreamEndCapture(graphStream_, &graph));
+    return graph;
+}
+
+void GpuWaterSim::stepGraph(real dt) {
+  refreshGraphs();
+  const bool merge = (steps_ + 1) % kMergeInterval == 0;
+  const bool sort = sortInterval_ > 0 && (steps_ + 1) % sortInterval_ == 0;
+  auto& cached = stepGraphs_[int(merge) * 2 + int(sort)];
+  *dtHost_ = dt;
+  if (!cached.exec) {
+    cudaGraph_t graph = captureStepGraph(merge, sort, false, cached);
     const auto result = cudaGraphInstantiate(&cached.exec, graph, 0);
     cudaGraphDestroy(graph); check(result);
   }
@@ -983,6 +1056,93 @@ void GpuWaterSim::stepGraph(real dt) {
   ++steps_;
   for (const auto& e : cached.events) {
     float ms; check(cudaEventElapsedTime(&ms, e.begin, e.end)); graphProfileMs_[e.phase] += ms;
+  }
+}
+
+void GpuWaterSim::buildFrameGraph() {
+#if CUDART_VERSION >= 13000
+  cudaGraph_t graph;
+  check(cudaGraphCreate(&graph, 0));
+  cudaGraphConditionalHandle loop, choice;
+  check(cudaGraphConditionalHandleCreate(&loop, graph, 1, cudaGraphCondAssignDefault));
+  check(cudaGraphConditionalHandleCreate(&choice, graph));
+  cudaGraphNode_t loopNode;
+  cudaGraph_t body = conditionalBody(&loopNode, graph, nullptr, 0, loop, cudaGraphCondTypeWhile);
+
+  cudaGraph_t prep;
+  check(cudaStreamBeginCapture(graphStream_, cudaStreamCaptureModeGlobal));
+  if (profile_) phaseBeginKernel<<<1, 1, 0, graphStream_>>>(phaseStarts_, kStableDt);
+  if (!fusedDt_ || checkFusedDt_) {
+    liveSpeedsKernel<<<blocks(capacity_), kThreads, 0, graphStream_>>>(particles_, deviceCount_, speeds_, capacity_);
+    check(cub::DeviceReduce::Max(scratch_, scratchBytes_, speeds_, maxSpeed_, capacity_, graphStream_));
+  }
+  check(cudaStreamEndCapture(graphStream_, &prep));
+  cudaGraphNode_t prepNode;
+  check(cudaGraphAddChildGraphNode(&prepNode, body, nullptr, 0, prep));
+  cudaGraphDestroy(prep);
+
+  real sound = std::sqrt(params_.bulkModulus * params_.gamma / params_.density);
+  real dx = grid_.dx(grid_.finestLeafLevel), cflDx = params_.cfl * dx;
+  real visc = .25 * params_.density * dx * dx / std::max<real>(params_.viscosity, 1e-12);
+  void* args[] = {&choice, &frameState_, &dtDevice_, &maxSpeedBits_, &maxSpeed_,
+                  &fusedDt_, &checkFusedDt_, &sound, &cflDx, &visc};
+  cudaKernelNodeParams kp{};
+  kp.func = (void*)chooseFrameStepKernel; kp.gridDim = dim3(1); kp.blockDim = dim3(1);
+  kp.kernelParams = args;
+  cudaGraphNode_t chooseNode;
+  check(cudaGraphAddKernelNode(&chooseNode, body, &prepNode, 1, &kp));
+  cudaGraphNode_t selected;
+  cudaGraph_t branches[4];
+  conditionalBody(&selected, body, &chooseNode, 1, choice, cudaGraphCondTypeSwitch, 4, branches);
+  for (int i = 0; i < 4; ++i) {
+    StepGraph unused;
+    cudaGraph_t child = captureStepGraph(i / 2, i % 2, true, unused);
+    cudaGraphNode_t first = nullptr;
+    if (profile_) {
+      int phase = kStableDt;
+      void* timingArgs[] = {&phaseStarts_, &phaseMs_, &phase};
+      cudaKernelNodeParams timing{};
+      timing.func = (void*)phaseEndKernel; timing.gridDim = dim3(1); timing.blockDim = dim3(1);
+      timing.kernelParams = timingArgs;
+      check(cudaGraphAddKernelNode(&first, branches[i], nullptr, 0, &timing));
+    }
+    cudaGraphNode_t childNode;
+    check(cudaGraphAddChildGraphNode(&childNode, branches[i], first ? &first : nullptr, first ? 1 : 0, child));
+    cudaGraphDestroy(child);
+  }
+  int* overflow = deviceCount_ + 1;
+  void* endArgs[] = {&loop, &frameState_, &dtDevice_, &overflow};
+  kp.func = (void*)finishFrameStepKernel; kp.kernelParams = endArgs;
+  cudaGraphNode_t finish;
+  check(cudaGraphAddKernelNode(&finish, body, &selected, 1, &kp));
+  const auto result = cudaGraphInstantiate(&frameExec_, graph, 0);
+  cudaGraphDestroy(graph); check(result);
+#endif
+}
+
+void GpuWaterSim::advanceFrameGraph(real frameDt) {
+  refreshGraphs();
+  if (!vmaxValid_) {
+    const real speed = maxSpeedSlow();
+    check(cudaMemcpy(maxSpeedBits_, &speed, sizeof(real), cudaMemcpyHostToDevice));
+  }
+  *frameHost_ = {0, frameDt, steps_, sortInterval_, 0};
+  check(cudaMemcpyAsync(frameState_, frameHost_, sizeof(gpu::FrameState), cudaMemcpyHostToDevice, graphStream_));
+  if (profile_) check(cudaMemsetAsync(phaseMs_, 0, kNumPhases * sizeof(real), graphStream_));
+  if (!frameExec_) buildFrameGraph();
+  check(cudaGraphLaunch(frameExec_, graphStream_));
+  check(cudaMemcpyAsync(frameHost_, frameState_, sizeof(gpu::FrameState), cudaMemcpyDeviceToHost, graphStream_));
+  check(cudaMemcpyAsync(scalarsHost_, deviceCount_, sizeof(DeviceScalars), cudaMemcpyDeviceToHost, graphStream_));
+  check(cudaStreamSynchronize(graphStream_));
+  if (scalarsHost_->overflow) throw std::runtime_error("Particle capacity exceeded in split");
+  if (frameHost_->error) throw std::runtime_error("Frame graph time-step/reduction validation failed");
+  steps_ = frameHost_->steps; count_ = scalarsHost_->count;
+  std::memcpy(&vmaxCache_, &scalarsHost_->maxSpeedBits, sizeof(real));
+  vmaxValid_ = fusedDt_;
+  if (profile_) {
+    std::array<real, kNumPhases> times;
+    check(cudaMemcpy(times.data(), phaseMs_, sizeof(times), cudaMemcpyDeviceToHost));
+    for (int p = 0; p < kNumPhases; ++p) graphProfileMs_[p] += times[p];
   }
 }
 
