@@ -46,7 +46,7 @@ void print(const char* who, int frame, int steps, size_t n, const Stats& s, doub
 int main(int argc, char** argv) {
   int frames = 300;
   std::string mode = "adaptive";  // adaptive | coarse | fine
-  std::string out, csvPath;
+  std::string out, csvPath, dumpPath;
   bool render = true, compare = false, cpuOnly = false, sort = true, profile = false, tiling = true;
   int base = scene::kBaseRes;
   for (int a = 1; a < argc; a++) {
@@ -61,18 +61,22 @@ int main(int argc, char** argv) {
     else if (!std::strcmp(argv[a], "--no-tiling")) tiling = false;
     else if (!std::strcmp(argv[a], "--profile")) profile = true;
     else if (!std::strcmp(argv[a], "--base-res") && a + 1 < argc) base = std::atoi(argv[++a]);
+    else if (!std::strcmp(argv[a], "--dump-particles") && a + 1 < argc) dumpPath = argv[++a];
     else {
       std::printf("usage: %s [-n frames] [--mode adaptive|coarse|fine] [--out DIR] [--csv FILE] "
                   "[--no-render] [--compare] [--cpu-only] [--no-sort] [--no-tiling] [--profile] [--base-res N]\n"
+                  "       [--dump-particles FILE]\n"
                   "  --out DIR    frame directory (default frames_<mode>)\n"
-                  "  --csv FILE   write per-frame timings (frame,particles,gpu_ms,cpu_ms)\n"
+                  "  --csv FILE   write per-frame timings (frame,particles,gpu_ms,cpu_ms); the build\n"
+                  "               and run configuration goes to FILE.meta\n"
                   "  --no-render  skip writing frames\n"
                   "  --compare    also run the CPU sim and print its stats each frame\n"
                   "  --cpu-only   run only the CPU sim (no GPU needed); csv gpu_ms is left empty\n"
                   "  --profile    add per-phase GPU ms columns to the csv (CUDA events)\n"
                   "  --no-tiling  use the baseline global-atomic P2G kernel (GPU)\n"
                   "  --no-sort    disable the periodic spatial sort of particles (GPU)\n"
-                  "  --base-res N coarsest cells per side (default 64); N=128 gives ~4x the particles\n",
+                  "  --base-res N coarsest cells per side (default 64); N=128 gives ~4x the particles\n"
+                  "  --dump-particles FILE  write the final particle state (full precision CSV, GPU)\n",
                   argv[0]);
       return 1;
     }
@@ -119,8 +123,21 @@ int main(int argc, char** argv) {
 
     cudaDeviceProp device{};
     gpu::check(cudaGetDeviceProperties(&device, 0));
-    std::printf("GPU: %s, mode %s, %zu particles\n", device.name, mode.c_str(),
-                cpu.particles().size());
+    std::printf("GPU: %s (sm_%d%d), mode %s, %zu particles, grid layout %s, compact G2P %d, "
+                "P2G threads %d, warp P2G %s, sort %s\n",
+                device.name, device.major, device.minor, mode.c_str(), cpu.particles().size(),
+                GpuWaterSim::gridLayout(), int(GpuWaterSim::compactG2P()),
+                GpuWaterSim::p2gThreads(), tiling ? "on" : "off", sort ? "on" : "off");
+    if (!csvPath.empty()) {  // companion metadata; the CSV columns stay unchanged
+      std::ofstream meta(csvPath + ".meta");
+      meta << "device=" << device.name << "\ncompute_capability=" << device.major << '.'
+           << device.minor << "\ngrid_layout=" << GpuWaterSim::gridLayout()
+           << "\ncompact_g2p=" << int(GpuWaterSim::compactG2P())
+           << "\np2g_threads=" << GpuWaterSim::p2gThreads()
+           << "\nwarp_p2g=" << (tiling ? "on" : "off") << "\nsort=" << (sort ? "on" : "off")
+           << "\nprofile=" << (profile ? "on" : "off") << "\nmode=" << mode
+           << "\nbase_res=" << base << "\nframes=" << frames << '\n';
+    }
     GpuWaterSim sim(grid, WaterParams{}, scene::kWall, cpu.particles());
     if (!sort) sim.setSortInterval(0);
     sim.enableProfile(profile);
@@ -170,6 +187,17 @@ int main(int argc, char** argv) {
         csv.flush();
       }
       std::fflush(stdout);
+    }
+    if (!dumpPath.empty()) {
+      sim.download(host);
+      FILE* dump = std::fopen(dumpPath.c_str(), "w");
+      if (!dump) throw std::runtime_error("cannot write " + dumpPath);
+      std::fprintf(dump, "x,y,vx,vy,Cxx,Cxy,Cyx,Cyy,J,mass,vol0,type\n");
+      for (const Particle& p : host)
+        std::fprintf(dump, "%.17g,%.17g,%.17g,%.17g,%.17g,%.17g,%.17g,%.17g,%.17g,%.17g,%.17g,%d\n",
+                     p.x.x, p.x.y, p.v.x, p.v.y, p.C.xx, p.C.xy, p.C.yx, p.C.yy, p.J, p.mass,
+                     p.vol0, p.type);
+      std::fclose(dump);
     }
   } catch (const std::exception& e) {
     std::fprintf(stderr, "Error: %s\n", e.what());

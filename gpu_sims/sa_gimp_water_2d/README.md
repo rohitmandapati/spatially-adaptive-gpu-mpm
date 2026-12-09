@@ -46,6 +46,33 @@ G2P uses compact scalar stencil weights while preserving full support and FP64 a
 The tested defaults are `MPM_COMPACT_G2P=ON` and `MPM_P2G_THREADS=128`.
 Use `--no-tiling` to select the original global-atomic P2G kernel.
 
+## Grid node layout (experiment)
+
+`-DMPM_GRID_LAYOUT=AOS|SOA` selects how grid nodes are stored; anything else fails at
+configure time.
+
+- **AOS (default, the reference):** one `gpu::Node` record per node.
+- **SOA:** nine contiguous `double` arrays (`m`, `mv.x`, `mv.y`, `f.x`, `f.y`, `v.x`,
+  `v.y`, `vNew.x`, `vNew.y`). They share one allocation; each field is padded to a
+  256-byte multiple, so one `cudaMemset` still clears the grid.
+
+Kernels use the field accessors in `device_grid.cuh`, so both layouts run the same
+physics code, launch configuration and atomic order. The selected layout is printed in
+the run header and written to `<csv>.meta` next to `--csv` output; the CSV columns are
+unchanged.
+
+`grid_layout_check` (built alongside) checks each grid stage against a host reference
+and, with `--dump`/`--compare-stages`, compares two builds:
+
+```sh
+for L in aos soa; do
+  ./build-grid-$L/grid_layout_check --tiling on  --dump grid-$L-warp.bin
+  ./build-grid-$L/grid_layout_check --tiling off --dump grid-$L-atomic.bin
+done
+./build-grid-aos/grid_layout_check --compare-stages grid-aos-warp.bin grid-soa-warp.bin
+./build-grid-aos/grid_layout_check --compare-stages grid-aos-atomic.bin grid-soa-atomic.bin
+```
+
 ## Performance
 
 Measured on spark1 and spark2 (NVIDIA GB10), three trials of 40 frames.

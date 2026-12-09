@@ -35,3 +35,22 @@ set_target_properties(sa_gimp_water PROPERTIES
 target_compile_options(sa_gimp_water PRIVATE
     $<$<COMPILE_LANGUAGE:CXX>:-Wall -Wextra>
     $<$<COMPILE_LANGUAGE:CUDA>:-lineinfo -Wno-deprecated-gpu-targets>) # -lineinfo: source lines in compute-sanitizer and ncu
+
+# Grid-layout validation (tests/grid_layout_check.cu): stage-by-stage checks against a host
+# reference, built with the same kernel options as sa_gimp_water.
+add_executable(grid_layout_check
+    tests/grid_layout_check.cu
+    water_sim.cu
+    ${CPU_DIR}/adaptive_grid.cpp
+    ${CPU_DIR}/water_sim.cpp)
+mpm_configure_kernels(grid_layout_check)
+target_include_directories(grid_layout_check PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CPU_DIR})
+set_target_properties(grid_layout_check PROPERTIES
+    CUDA_STANDARD 17 CUDA_STANDARD_REQUIRED ON
+    CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+target_compile_options(grid_layout_check PRIVATE
+    $<$<COMPILE_LANGUAGE:CXX>:-Wall -Wextra>
+    $<$<COMPILE_LANGUAGE:CUDA>:-lineinfo -Wno-deprecated-gpu-targets>)
+enable_testing()
+add_test(NAME grid_layout_check_warp COMMAND grid_layout_check --tiling on)
+add_test(NAME grid_layout_check_atomic COMMAND grid_layout_check --tiling off)

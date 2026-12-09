@@ -1,0 +1,7 @@
+{
+	"InstallScripts" : 
+	[
+		"/home/rohit/Projects/spatially-adaptive-gpu-mpm/gpu_sims/sa_gimp_water_2d/build-grid-soa-fullg2p/cmake_install.cmake"
+	],
+	"Parallel" : false
+}

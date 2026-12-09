@@ -70,11 +70,6 @@ __device__ real pressure(const Params& P, real J) {
 // ---------------------------------------------------------------------------
 // Kernels, one per CPU loop; each names the CPU function it ports.
 
-__device__ void atomicAddVec(Vec2* a, const Vec2& b) {
-  atomicAdd(&a->x, b.x);
-  atomicAdd(&a->y, b.y);
-}
-
 // Level-(l-1) nodes embedding a level-l node along one axis, with bilinear weights.
 // (parents1D in adaptive_grid.cpp)
 __device__ int parents1D(int i, int idx[2], real w[2]) {
@@ -105,10 +100,8 @@ __global__ void particlesToGridKernel(DeviceGrid g, Params P, gpu::ParticleSoA p
     for (int a = 0; a < s.sx.count; a++) {
       const real w = s.sx.w[a] * s.sy.w[b];
       const Vec2 grad(s.sx.dw[a] * s.sy.w[b], s.sx.w[a] * s.sy.dw[b]);
-      Node& n = g.node(s.level, s.sx.first + a, s.sy.first + b);
-      atomicAdd(&n.m, w * p.mass);
-      atomicAddVec(&n.mv, (w * p.mass) * p.v);
-      atomicAddVec(&n.f, (volStress * grad) * -1.0);
+      g.addTransfer(g.index(s.level, s.sx.first + a, s.sy.first + b), w * p.mass,
+                    (w * p.mass) * p.v, (volStress * grad) * -1.0);
     }
 }
 
@@ -145,7 +138,7 @@ __device__ WarpPeers makeWarpPeers(unsigned long long key) {
 }
 
 __device__ void warpAccumulate(const WarpPeers& peers,
-                               Node* grid, int nodeIndex, real mass,
+                               const DeviceGrid& grid, int nodeIndex, real mass,
                                Vec2 momentum, Vec2 force) {
   const unsigned int rank = peers.rank, size = peers.size;
   // Every peer executes each shuffle; absent partners use the calling lane.
@@ -161,12 +154,7 @@ __device__ void warpAccumulate(const WarpPeers& peers,
       force += f;
     }
   }
-  if (rank == 0) {
-    Node& n = grid[nodeIndex];
-    atomicAdd(&n.m, mass);
-    atomicAddVec(&n.mv, momentum);
-    atomicAddVec(&n.f, force);
-  }
+  if (rank == 0) grid.addTransfer(nodeIndex, mass, momentum, force);
 }
 
 struct CompactStencil {
@@ -218,7 +206,7 @@ __global__ void warpParticlesToGridKernel(DeviceGrid g, Params P,
         const WeightPair wx = scalarGimpWeight(p.x.x, s.L, s.dx, s.ix + a);
         const real w = wx.w * wy.w;
         const Vec2 grad(wx.dw * wy.w, wx.w * wy.dw);
-        warpAccumulate(peers, g.nodes, g.index(s.level, s.ix + a, s.iy + b),
+        warpAccumulate(peers, g, g.index(s.level, s.ix + a, s.iy + b),
                        w * p.mass, (w * p.mass) * p.v, (volStress * grad) * -1.0);
       }
     }
@@ -240,7 +228,7 @@ __global__ void warpParticlesToGridKernel(DeviceGrid g, Params P,
       const WeightPair wx = a == 0 ? x0 : (a == 1 ? x1 : x2);
       const real w = wx.w * wy.w;
       const Vec2 grad(wx.dw * wy.w, wx.w * wy.dw);
-      warpAccumulate(peers, g.nodes, g.index(s.level, s.ix + a, s.iy + b),
+      warpAccumulate(peers, g, g.index(s.level, s.ix + a, s.iy + b),
                      w * p.mass, (w * p.mass) * p.v, (volStress * grad) * -1.0);
     }
   }
@@ -254,18 +242,17 @@ __global__ void restrictKernel(DeviceGrid g, int l) {
   if (n >= r * r) return;
   const int i = n % r, j = n / r;
   if (g.kind(l, i, j) != gpu::Ghost) return;
-  const Node c = g.node(l, i, j);
-  if (c.m == 0) return;
+  const int c = g.index(l, i, j);
+  const real m = g.mass(c);
+  if (m == 0) return;
+  const Vec2 mv = g.momentum(c), f = g.force(c);
   int pi[2], pj[2];
   real wi[2], wj[2];
   const int ni = parents1D(i, pi, wi), nj = parents1D(j, pj, wj);
   for (int b = 0; b < nj; b++)
     for (int a = 0; a < ni; a++) {
-      Node& p = g.node(l - 1, pi[a], pj[b]);
       const real w = wi[a] * wj[b];
-      atomicAdd(&p.m, w * c.m);
-      atomicAddVec(&p.mv, w * c.mv);
-      atomicAddVec(&p.f, w * c.f);
+      g.addTransfer(g.index(l - 1, pi[a], pj[b]), w * m, w * mv, w * f);
     }
 }
 
@@ -274,22 +261,22 @@ __global__ void updateGridKernel(DeviceGrid g, Params P, real dt) {
   const int n = blockIdx.x * blockDim.x + threadIdx.x;
   if (n >= g.nodeCount()) return;
   if (g.kinds[n] != gpu::Real) return;
-  Node& node = g.nodes[n];
-  if (node.m <= 0) return;
+  const real m = g.mass(n);
+  if (m <= 0) return;
 
   int l = 0;
   while (n >= g.offset[l + 1]) l++;
   const int r = g.res(l) + 1, local = n - g.offset[l];
   const int i = local % r, j = local / r;
 
-  node.v = node.mv / node.m;
-  Vec2 v = node.v + dt * (node.f / node.m + P.gravity);
+  const Vec2 vOld = g.momentum(n) / m;
+  Vec2 v = vOld + dt * (g.force(n) / m + P.gravity);
 
   const Vec2 x = Vec2(i, j) * g.dx(l);
   if (scene::isSolid(x.x, x.y)) v = Vec2();             // sticky obstacle
   if (x.x < P.wall || x.x > 1 - P.wall) v.x = 0;        // slip tank walls
   if (x.y < P.wall || x.y > 1 - P.wall) v.y = 0;
-  node.vNew = v;
+  g.setVelocities(n, vOld, v);
 }
 
 // One thread per node of level l (l > 0); ghosts interpolate v, vNew from level l-1.
@@ -306,14 +293,12 @@ __global__ void prolongKernel(DeviceGrid g, int l) {
   Vec2 v, vNew;
   for (int b = 0; b < nj; b++)
     for (int a = 0; a < ni; a++) {
-      const Node& p = g.node(l - 1, pi[a], pj[b]);
+      const int p = g.index(l - 1, pi[a], pj[b]);
       const real w = wi[a] * wj[b];
-      v += w * p.v;
-      vNew += w * p.vNew;
+      v += w * g.velocity(p);
+      vNew += w * g.newVelocity(p);
     }
-  Node& c = g.node(l, i, j);
-  c.v = v;
-  c.vNew = vNew;
+  g.setVelocities(g.index(l, i, j), v, vNew);
 }
 
 #if MPM_COMPACT_G2P
@@ -323,10 +308,11 @@ __device__ __forceinline__ void gatherG2PNode(const DeviceGrid& g, int level, in
                                              Vec2& vPic, Vec2& dv, Mat2& gradV) {
   const real w = wx.w * wy.w;
   const Vec2 grad(wx.dw * wy.w, wx.w * wy.dw);
-  const Node& n = g.node(level, i, j);
-  vPic += w * n.vNew;
-  dv += w * (n.vNew - n.v);
-  gradV += Mat2::outer(n.vNew, grad);
+  const int n = g.index(level, i, j);
+  const Vec2 vNew = g.newVelocity(n), v = g.velocity(n);
+  vPic += w * vNew;
+  dv += w * (vNew - v);
+  gradV += Mat2::outer(vNew, grad);
 }
 #endif
 
@@ -377,10 +363,11 @@ __global__ void gridToParticlesKernel(DeviceGrid g, Params P, gpu::ParticleSoA p
     for (int a = 0; a < s.sx.count; a++) {
       const real w = s.sx.w[a] * s.sy.w[b];
       const Vec2 grad(s.sx.dw[a] * s.sy.w[b], s.sx.w[a] * s.sy.dw[b]);
-      const Node& n = g.node(s.level, s.sx.first + a, s.sy.first + b);
-      vPic += w * n.vNew;
-      dv += w * (n.vNew - n.v);
-      gradV += Mat2::outer(n.vNew, grad);
+      const int n = g.index(s.level, s.sx.first + a, s.sy.first + b);
+      const Vec2 vNew = g.newVelocity(n), v = g.velocity(n);
+      vPic += w * vNew;
+      dv += w * (vNew - v);
+      gradV += Mat2::outer(vNew, grad);
     }
 
 #endif
@@ -506,6 +493,21 @@ __global__ void mergeRunsKernel(gpu::ParticleSoA particles, const unsigned long 
   }
 }
 
+// Validation: every field of node n receives indexPattern(n, field), written through the
+// same accessors the physics kernels use.
+__host__ __device__ inline real indexPattern(int n, int field) { return n + 0.0625 * (field + 1); }
+
+__global__ void indexPatternKernel(DeviceGrid g) {
+  const int n = blockIdx.x * blockDim.x + threadIdx.x;
+  if (n >= g.nodeCount()) return;
+  g.setVelocities(n, Vec2(indexPattern(n, gpu::kFieldVX), indexPattern(n, gpu::kFieldVY)),
+                  Vec2(indexPattern(n, gpu::kFieldVNewX), indexPattern(n, gpu::kFieldVNewY)));
+  // addTransfer onto cleared storage writes the pattern into m, mv, f.
+  g.addTransfer(n, indexPattern(n, gpu::kFieldM),
+                Vec2(indexPattern(n, gpu::kFieldMvX), indexPattern(n, gpu::kFieldMvY)),
+                Vec2(indexPattern(n, gpu::kFieldFX), indexPattern(n, gpu::kFieldFY)));
+}
+
 // Field order must match the host transpose buffers.
 constexpr size_t kParticleScalars = 11;
 std::array<real*, kParticleScalars> particleFields(const gpu::ParticleSoA& p) {
@@ -571,6 +573,68 @@ void downloadParticles(const gpu::ParticleSoA& device, std::vector<::Particle>& 
   }
 }
 
+// Node values of the flat index order <-> host GridNode records, field by field (no
+// assumption that either device layout is memcpy-compatible with GridNode).
+void downloadNodes(const DeviceGrid& g, std::vector<GridNode>& out) {
+  const size_t n = g.nodeCount();
+  out.resize(n);
+#if MPM_GRID_SOA
+  std::vector<real> f(n);
+  for (int k = 0; k < gpu::kNumNodeFields; k++) {
+    check(cudaMemcpy(f.data(), g.fields + size_t(k) * g.stride, n * sizeof(real),
+                     cudaMemcpyDeviceToHost));
+    for (size_t i = 0; i < n; i++) {
+      GridNode& d = out[i];
+      real* dst[gpu::kNumNodeFields] = {&d.m, &d.mv.x, &d.mv.y, &d.f.x, &d.f.y,
+                                        &d.v.x, &d.v.y, &d.vNew.x, &d.vNew.y};
+      *dst[k] = f[i];
+    }
+  }
+#else
+  std::vector<Node> nodes(n);
+  check(cudaMemcpy(nodes.data(), g.nodes, n * sizeof(Node), cudaMemcpyDeviceToHost));
+  for (size_t i = 0; i < n; i++) {
+    const Node& s = nodes[i];
+    GridNode& d = out[i];
+    d.m = s.m;
+    d.mv = {s.mv.x, s.mv.y};
+    d.f = {s.f.x, s.f.y};
+    d.v = {s.v.x, s.v.y};
+    d.vNew = {s.vNew.x, s.vNew.y};
+  }
+#endif
+}
+
+void uploadNodes(const DeviceGrid& g, const std::vector<GridNode>& in) {
+  const size_t n = g.nodeCount();
+  if (in.size() != n) throw std::runtime_error("node count mismatch in writeNodes");
+#if MPM_GRID_SOA
+  std::vector<real> f(n);
+  for (int k = 0; k < gpu::kNumNodeFields; k++) {
+    for (size_t i = 0; i < n; i++) {
+      const GridNode& s = in[i];
+      const real src[gpu::kNumNodeFields] = {s.m, s.mv.x, s.mv.y, s.f.x, s.f.y,
+                                             s.v.x, s.v.y, s.vNew.x, s.vNew.y};
+      f[i] = src[k];
+    }
+    check(cudaMemcpy(g.fields + size_t(k) * g.stride, f.data(), n * sizeof(real),
+                     cudaMemcpyHostToDevice));
+  }
+#else
+  std::vector<Node> nodes(n);
+  for (size_t i = 0; i < n; i++) {
+    const GridNode& s = in[i];
+    Node& d = nodes[i];
+    d.m = s.m;
+    d.mv = {s.mv.x, s.mv.y};
+    d.f = {s.f.x, s.f.y};
+    d.v = {s.v.x, s.v.y};
+    d.vNew = {s.vNew.x, s.vNew.y};
+  }
+  check(cudaMemcpy(g.nodes, nodes.data(), n * sizeof(Node), cudaMemcpyHostToDevice));
+#endif
+}
+
 }  // namespace
 
 // ---------------------------------------------------------------------------
@@ -600,7 +664,12 @@ DeviceGrid uploadGrid(const AdaptiveGrid& grid) {
       leaf[size_t(J) * R + I] = (unsigned char)grid.leafLevelAt(::Vec2((I + 0.5) / R, (J + 0.5) / R));
 
   try {
-    check(cudaMalloc(&g.nodes, kinds.size() * sizeof(Node)));
+#if MPM_GRID_SOA
+    g.stride = int((kinds.size() + 31) / 32 * 32);  // each field starts 256-byte aligned
+    check(cudaMalloc(&g.fields, g.storageBytes()));
+#else
+    check(cudaMalloc(&g.nodes, g.storageBytes()));
+#endif
     check(cudaMalloc(&g.kinds, kinds.size()));
     check(cudaMalloc(&g.leafLevel, leaf.size()));
     check(cudaMemcpy(g.kinds, kinds.data(), kinds.size(), cudaMemcpyHostToDevice));
@@ -613,7 +682,7 @@ DeviceGrid uploadGrid(const AdaptiveGrid& grid) {
 }
 
 void freeGrid(DeviceGrid& g) {
-  cudaFree(g.nodes);
+  cudaFree(g.storage());
   cudaFree(g.kinds);
   cudaFree(g.leafLevel);
   g = DeviceGrid{};
@@ -699,6 +768,31 @@ void GpuWaterSim::download(std::vector<Particle>& out) const {
   downloadParticles(particles_, out);
 }
 
+const char* GpuWaterSim::gridLayout() { return gpu::gridLayoutName(); }
+real GpuWaterSim::indexPatternValue(int node, int field) { return indexPattern(node, field); }
+bool GpuWaterSim::compactG2P() { return MPM_COMPACT_G2P; }
+int GpuWaterSim::p2gThreads() { return MPM_P2G_THREADS; }
+
+void GpuWaterSim::clearGrid() { check(cudaMemset(grid_.storage(), 0, grid_.storageBytes())); }
+
+void GpuWaterSim::readNodes(std::vector<GridNode>& out) const { downloadNodes(grid_, out); }
+
+void GpuWaterSim::writeNodes(const std::vector<GridNode>& in) { uploadNodes(grid_, in); }
+
+void GpuWaterSim::writeIndexPattern() {
+  clearGrid();
+  indexPatternKernel<<<blocks(grid_.nodeCount()), kThreads>>>(grid_);
+  checkLaunch();
+  check(cudaDeviceSynchronize());
+}
+
+void GpuWaterSim::setParticles(const std::vector<Particle>& particles) {
+  if (particles.size() > size_t(capacity_)) throw std::runtime_error("setParticles: over capacity");
+  count_ = int(particles.size());
+  uploadParticles(particles_, particles);
+  check(cudaMemcpy(deviceCount_, &count_, sizeof(int), cudaMemcpyHostToDevice));
+}
+
 // Same formula as WaterSim::stableDt, with the max speed reduced on the GPU.
 const char* GpuWaterSim::phaseName(int p) {
   static const char* names[] = {"stable_dt", "clear_grid", "p2g",   "restrict", "update_grid",
@@ -761,7 +855,7 @@ void GpuWaterSim::advance(real frameDt) {
 
 // Same order as WaterSim::step.
 void GpuWaterSim::step(real dt) {
-  timed(kClearGrid, [&] { check(cudaMemset(grid_.nodes, 0, grid_.nodeCount() * sizeof(Node))); });
+  timed(kClearGrid, [&] { clearGrid(); });
   timed(kP2G, [&] { particlesToGrid(); });
   timed(kRestrict, [&] { restrictToReal(); });
   timed(kUpdateGrid, [&] { updateGrid(dt); });

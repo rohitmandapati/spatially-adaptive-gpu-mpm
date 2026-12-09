@@ -33,15 +33,37 @@ class GpuWaterSim {
   void setTiling(bool on) { tiling_ = on; }
   void setSortInterval(int steps) { sortInterval_ = steps; }  // 0 disables the spatial sort
 
- private:
-  template <class F> void timed(Phase phase, F&& f);
-  void releaseResources() noexcept;
-  real stableDt();
+  // Build configuration, for run metadata.
+  static const char* gridLayout();  // "AoS" or "SoA" (MPM_GRID_LAYOUT)
+  static bool compactG2P();          // MPM_COMPACT_G2P
+  static int p2gThreads();           // MPM_P2G_THREADS
+
+  // Stages of step(), public so the layout validation (tests/grid_layout_check.cu) can
+  // run them one at a time on prescribed states.
+  void clearGrid();
   void particlesToGrid();
   void restrictToReal();
   void updateGrid(real dt);
   void prolongToGhosts();
   void gridToParticles(real dt);
+
+  // Diagnostic access to the grid nodes, flat index order (level offsets, then
+  // j * (res + 1) + i), converted field by field whatever the device layout.
+  int nodeCount() const { return grid_.nodeCount(); }
+  void readNodes(std::vector<GridNode>& out) const;
+  void writeNodes(const std::vector<GridNode>& in);
+  // Writes indexPatternValue(n, field) into every field of every node through the
+  // kernel-side accessors (validation of the device addressing). Field order: m, mv.x,
+  // mv.y, f.x, f.y, v.x, v.y, vNew.x, vNew.y.
+  void writeIndexPattern();
+  static real indexPatternValue(int node, int field);
+  // Replaces the particle state (count <= capacity).
+  void setParticles(const std::vector<Particle>& particles);
+
+ private:
+  template <class F> void timed(Phase phase, F&& f);
+  void releaseResources() noexcept;
+  real stableDt();
   void splitParticles();
   void mergeParticles();
   void sortParticles();
