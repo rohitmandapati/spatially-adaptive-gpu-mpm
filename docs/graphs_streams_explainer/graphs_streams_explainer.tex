@@ -44,10 +44,12 @@ as one CUDA graph and overlap each frame's output with the next frame. The basel
 per substep, with the GPU idle for 22--40\% of the time. After this change a frame is one
 \code{cudaGraphLaunch} with no host reads inside it, and the per-frame download runs on a
 second stream. This note explains each piece, how to run and profile it, and how to
-compare it with the baseline. Section~\ref{sec:results} has the first measurements: without
-the profiler, the first version ran at the baseline's speed (about 161\,$\mu$s per substep),
-because the GPU work it added cancelled the host waits it removed. A second round
-(Section~\ref{sec:round2}) cuts that added work; it has not been measured yet.
+compare it with the baseline. The first version (Section~\ref{sec:results}) ran at the
+baseline's speed, because the GPU work it added cancelled the host waits it removed. A
+second round (Section~\ref{sec:round2}) cut that work. \textbf{Current state (commit
+\code{ced49f0}):} 129.7\,$\mu$s per substep in graph mode and 134.6 in eager mode, against
+161.1 for the original code, a speedup of 1.24$\times$ and 1.20$\times$, with step and
+particle counts identical to the original in every frame (Section~\ref{sec:status}).
 \end{abstract}
 
 \tableofcontents
@@ -427,7 +429,8 @@ graph & 161.9 & 243.0 \\
 \bottomrule
 \end{tabular}
 \caption{First version (commit \code{d85f48b}). Unprofiled times were measured twice for the
-baseline (161.11, 161.18) and once for the other two.}
+baseline (161.11, 161.18) and once for the other two. Current numbers are in
+Table~\ref{tab:status}.}
 \label{tab:results}
 \end{table}
 
@@ -462,24 +465,84 @@ and size of kernels is what matters. Round 2 changes:
     with $L = 3$: 18 in the first version's graph, 12 now (11 in eager mode, which has no
     setter).
   \item \textbf{P2G and G2P use 64-thread blocks on a fixed grid.} With 2{,}888 particles and
-    256-thread blocks, these latency-bound kernels ran on only 12 of the V100's 80 SMs. With
-    64-thread blocks the same particles spread over 46 SMs. The grid is fixed at two blocks
-    per SM, and each thread loops over particles, so the grid covers any count without
-    launching the 181 mostly empty blocks the first version did.
+    256-thread blocks, these latency-bound kernels ran on only 12 of the V100's 80 SMs; the
+    idea was that 64-thread blocks would spread the same particles over 46 SMs. The grid is
+    fixed at two blocks per SM, and each thread loops over particles, so the grid covers any
+    count without launching the 181 mostly empty blocks the first version did. (Measured:
+    no gain over 256-thread blocks; see Section~\ref{sec:status}.)
   \item \textbf{Smaller merge sort.} The merge key is packed into $\approx$20 bits and the sort
     only looks at those, so it does 3 radix passes instead of 8.
 \end{enumerate}
-Change 2 also applies to eager mode and is not specific to graphs; if it helps, it would
-have helped the baseline too. All three keep the arithmetic and the particle order the
-same, so step and particle counts should still match the baseline.
+All three keep the arithmetic and the particle order the same.
 
-To measure, run each mode a few times without nsys (from \file{gpu\_sims/sa\_gimp\_water\_2d}):
-\begin{lstlisting}[language=bash]
-for m in "" --no-graph; do srun -p v100 --gres=gpu:1 --time=0:05:00 \
-  ./build/sa_gimp_water -n 10 --no-render $m | tail -2; done
-\end{lstlisting}
-If graph mode is still no faster than eager mode after this round, the simpler eager mode
-(with the GPU-side step state and the output stream) is the better default.
+\subsection{Where it stands}
+\label{sec:status}
+
+\begin{table}[H]
+\centering
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+$\mu$s per substep, V100, 10 frames & without nsys & under nsys & vs.\ original \\
+\midrule
+original code (\code{0743268}) & 161.1 & 211.4 & 1.00$\times$ \\
+first version, eager & 160.0 & 189.7 & 1.01$\times$ \\
+first version, graph & 161.9 & 243.0 & 1.00$\times$ \\
+\textbf{current, eager} (\code{ced49f0}) & \textbf{134.6} & n/a & \textbf{1.20$\times$} \\
+\textbf{current, graph} (\code{ced49f0}) & \textbf{129.7} & 188.8 & \textbf{1.24$\times$} \\
+\bottomrule
+\end{tabular}
+\caption{Wall time per substep. The ``without nsys'' column is the real speed; under nsys,
+graph runs are inflated by node-level tracing. The original code was re-profiled with the
+current script settings and gave the same numbers (211.4\,$\mu$s per substep, the same
+per-kernel times), so the profiler settings do not explain any of the differences.}
+\label{tab:status}
+\end{table}
+
+\paragraph{Correctness.} In the current graph run, every frame's step count (152 to 1{,}600)
+and particle count (2{,}888, then 3{,}116 and 6{,}992 as splitting starts) matches the
+original code exactly (\file{timing/sa\_gimp\_nsys\_graph\_vs\_baseline.txt}).
+
+\paragraph{Where the time went.} Per-kernel times from nsys, $\mu$s per substep (the large
+kernels are timed accurately; small graph nodes are inflated somewhat by tracing):
+
+\begin{table}[H]
+\centering
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+ & original & first graph version & current graph \\
+\midrule
+P2G & 21.5 & 32.9 & 24.8 \\
+G2P & 17.6 & 28.9 & 21.3 \\
+max speed and $\Delta t$ & 7.0 & 6.7 & 4.8 \\
+split passes and bookkeeping & 2.5 & 21.2 & 11.0 \\
+merge (per substep, averaged) & 5.1 & 8.2 & 5.7 \\
+restrict, prolong, update, grid clear & $\approx$72 & $\approx$73 & $\approx$72 \\
+\bottomrule
+\end{tabular}
+\caption{The bookkeeping fusion saved about 12\,$\mu$s per substep and the packed merge key
+brought the merge back to the original's cost.}
+\label{tab:kernels}
+\end{table}
+
+\begin{itemize}[itemsep=2pt]
+  \item \textbf{The host is out of the loop.} 19{,}211 \code{cudaLaunchKernel} and 3{,}465
+    blocking \code{cudaMemcpy} calls (about 270\,ms of host time over 10 frames) became 46
+    kernel launches, 10 graph launches, 4 blocking copies and 20 async ones (under 2\,ms).
+  \item \textbf{Graph mode is about 5\,$\mu$s per substep (4\%) faster than eager mode},
+    from one run of each. That is a modest margin; eager mode remains available as
+    \code{--no-graph} and as the automatic fallback.
+  \item \textbf{P2G and G2P are still about 3.5\,$\mu$s each slower than in the original
+    code} (about 7\,$\mu$s per substep, 5\% of the step). The gap is the same with
+    256-thread blocks over capacity (first version) and 64-thread blocks on a fixed grid
+    (current), so the launch shape is not the cause and the 64-thread change gave no gain.
+    What both versions share is reading the count and $\Delta t$ from \code{StepState} in
+    device memory instead of taking them as kernel arguments, which may change the
+    compiled code. Not investigated further; Nsight Compute on both builds (registers,
+    occupancy, stall reasons) would settle it.
+  \item \textbf{The grid passes now dominate:} restrict, prolong, update and the grid clear
+    take about 72 of the $\approx$130\,$\mu$s substep, P2G and G2P about 46, and everything
+    else about 21. Item 1 of the ranked plan (the grid passes) is the next large gain.
+\end{itemize}
 
 %==========================================================================================
 \section{Checking correctness}
@@ -523,14 +586,17 @@ srun -p v100 --gres=gpu:1 --time=0:10:00 compute-sanitizer ./build/sa_gimp_water
 file & change \\
 \midrule
 \file{gpu\_types.cuh} & \code{StepState} \\
-\file{water\_sim.cuh/.cu} & state kernels, capacity-sized launches, sync-free split and merge,
-  frame graph, eager mode, snapshot and async output, \code{enqueueFrame} /
-  \code{collectFrame} API \\
+\file{water\_sim.cuh/.cu} & state kernels with last-block-done bookkeeping, grid-stride
+  P2G/G2P, sync-free split and merge with a packed key, frame graph, eager mode, snapshot
+  and async output, \code{enqueueFrame} / \code{collectFrame} API \\
 \file{main.cu} & \code{--no-graph}; frames queued one ahead in graph mode; per-frame time from
   events; \code{execution:} line \\
 \file{stage\_timer.cuh} & stage descriptions; eager-mode only \\
 \file{scripts/nsys\_profile.sh} & run names, graph node tracing, baseline comparison \\
 \file{scripts/frame\_times.py} & new: per-frame times and comparisons \\
+\file{timing/} & profiles: original (\code{sa\_gimp\_nsys}, and
+  \code{sa\_gimp\_nsys\_baseline\_rerun} with current settings), eager and graph runs,
+  and their comparisons \\
 \bottomrule
 \end{tabularx}
 \end{table}
