@@ -1,0 +1,4 @@
+config,gpu_s_run1,gpu_s_run2,cpu_s
+Original GPU port,11.056,11.065,471.8
++ fused max speed,10.804,10.801,471.8
++ CUDA graph,10.304,10.293,471.8

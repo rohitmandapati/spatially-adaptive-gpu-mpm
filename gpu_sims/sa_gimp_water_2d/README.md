@@ -30,6 +30,61 @@ python3 make_apng.py frames_adaptive gpu_adaptive.png 60
 | `--no-graph` | Use eager kernel launches |
 | `--frame-graph` | Capture the whole frame loop (experimental, CUDA 12.8+) |
 
+## Known limitations
+
+**The sim blows up at `--base-res 128` and above (CPU and GPU alike).** Results in the
+report are at the default resolution, 64, which almost always runs 300 frames cleanly:
+the CPU run is deterministic and clean, and 1 of about 20 GPU runs hit the same blow-up
+at res 64 (one run of the original binary: frame 142 took 80345 steps and the particle
+count fell from ~23k to ~9k). Parallel atomics make the GPU's summation order, and so
+whether it triggers, vary from run to run.
+
+- `dt` is the simulated time one step advances. Each frame is 1/60 s, split into steps
+  whose size is set by the fastest particle (CFL):
+  `dt = cfl * dx / (sound speed + max speed)`. Normally `dt` is ~4.9e-5 s at res 128,
+  about 360 steps per frame.
+- The grid update divides by node mass (`v = mv / m`, `a = f / m`) and only skips nodes
+  with `m <= 0`. Some nodes end up with almost no mass (1e-19 to 1e-24, against ~1e-6
+  normally) but a force that is not correspondingly small, so `|f / m|` reaches ~1e8 and
+  the node velocity thousands of units.
+- Usually no particle puts real weight on such a node, so nothing happens (they appear
+  from step ~3500 on). Near frame 50, a particle picks one up at nearly full weight: its
+  speed jumps from 2.79 to 8319 in one step, then grows to ~1e45. `dt` collapses to
+  ~1e-49, so a frame would need ~1e27 steps and never finishes; the run looks hung.
+- The unmodified CPU code does the same at res 128 (frame 54 takes 995 steps instead of
+  ~365, then it hangs in frame 56). So it is a limitation of this SA-GIMP implementation,
+  not of the GPU port; the GPU hits it a few frames earlier because parallel atomics sum
+  in a different order.
+- The usual MPM fix is a small-mass cutoff (treat nodes below it as empty). The CPU code
+  is left as is. An earlier branch (`hari-gpu-mpm`, commit 033f9dc; not in this code) added it to the
+  GPU only as `--mass-cutoff R`, and it did **not** reliably fix the blow-up: at res 128 with R = 1e-6 or 1e-3, runs with the
+  sort off still stalled around frame 55 in 3 of 5 runs; runs with the sort on finished,
+  but with the sort the run is reproducible, so those passes are effectively one sample.
+  At res 256 it blows up around frame 12 with either R, and `--trace` shows nodes with
+  real mass getting forces ~1e9 times that mass, so there is a second failure mode there.
+  Found with a `--trace` diagnostic on that branch (commit 0449f31; not in this code).
+
+**Morton/level sort was ~4.4% slower at the default scene on the original AoS layout** (~26k particles at the peak):
+11.7 s vs 11.1 s over 300 frames. At this size the particle data (~2.3 MB) fits in the
+V100's 6 MB L2 and the step is dominated by fixed per-step costs, so there is little for
+the sort to win back. At res 128 (~100k particles, with the mass cutoff above) it was ~1.3%
+slower per step: 0.649 vs 0.641 ms over frames 0-54, consistent over 10 runs
+(`plotting/sa_gimp_scaling/sort_res128.csv`). These sort numbers predate the SoA layout; with
+SoA the sort costs more (about 20% in an early merged build), and no benchmark here times the
+builds with the sort turned off. Frames 0-54 are compared because some
+sort-off runs stalled after that.
+
+**Per-step overhead dominates at the default scene.** From `--profile` over 300 frames on the original port (pre-SoA):
+P2G 19%, G2P 17%, grid passes (clear, restrict, update, prolong) ~33%, `stable_dt` 10%,
+split + merge ~14%, gaps between kernels ~6%. The grid passes and syncs cost the same
+every frame regardless of particle count; the grid is only ~87k nodes, so those kernels
+are short and likely launch/latency-bound (inferred, not traced with `nsys`).
+
+**CPU and GPU agree closely but not bit-for-bit.** Same grid, seed, formulas, constants
+and `double` precision. Particle counts are identical through frame 10, then drift from
+floating-point summation order: 0.2% apart at the peak, 2.3% at frame 299; total steps
+differ by 0.04%.
+
 ## Optimizations
 
 - Particle and grid SoA store each scalar field contiguously.
@@ -40,6 +95,17 @@ python3 make_apng.py frames_adaptive gpu_adaptive.png 60
 - Particles are sorted by level and Morton cell order every 10 substeps.
 - CUDA graphs capture each substep, including split/merge and sorting.
 - Packed merge keys reduce radix-sort work; fused bookkeeping removes extra launches.
+
+| File | Contents |
+|---|---|
+| `main.cu` | arguments, scene setup, frame loop, stats |
+| `water_sim.cuh/.cu` | `GpuWaterSim` and its kernels |
+| `device_grid.cuh` | adaptive grid on the GPU (per-level node arrays, node kinds, leaf levels) |
+| `gimp.cuh` | GIMP weights (device copy of the CPU `gimp.h`) |
+| `gpu_types.cuh` | device `Vec2`, `Mat2`, `Particle`, `Node`, `Params` |
+| `scene.h` | scene constants and obstacle; keep in sync with the CPU `main.cpp` |
+| `render.cpp` | same frame image as the CPU `render.cpp` |
+| `run_sweep.sh` | sort on/off sweep over `--base-res` |
 
 CMake defaults: `MPM_COMPACT_G2P=ON`, `MPM_P2G_THREADS=128`, `MPM_GRID_LAYOUT=SOA`.
 Use `-DMPM_GRID_LAYOUT=AOS` for the grid layout control. Direct `nvcc` builds also
