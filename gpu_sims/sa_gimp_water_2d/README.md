@@ -48,17 +48,17 @@ Use `--no-tiling` to select the original global-atomic P2G kernel.
 
 ## Fused reduction and CUDA graphs
 
-G2P now reduces the maximum particle speed while velocities are in registers.
-The result is read with the particle count after splitting; merges invalidate
-that cache. The grid restriction/update/prolongation sequence is captured once
-and replayed with the current time step. Both paths are enabled by default;
-`--no-fused-dt` and `--no-graph` disable them independently.
+G2P reduces the maximum particle speed while velocities are in registers. Full-step
+CUDA graphs capture transfers, grid passes, splitting, periodic merging and sorting,
+and scalar transfers. Intermediate particle counts stay on the GPU; the host reads
+the count and maximum speed once per substep to choose the next CFL time step.
+`--no-fused-dt` and `--no-graph` disable fusion and graph replay independently.
 
-The [cumulative base-64 benchmark](benchmarks/hari-integration/README.md) measures
-51.1 ms/frame with fusion and 51.0 ms/frame with graph replay. Fusion cuts 5.4%
-from the previous combined version; graph replay adds no clear gain on this case.
+The [full-step benchmark](benchmarks/full-step-graph/README.md) measures 46.5 ms/frame,
+8.5% less time than grid-only capture (50.8 ms/frame). The earlier
+[grid-only experiment](benchmarks/hari-integration/README.md) is retained separately.
 
-![Cumulative performance](benchmarks/hari-integration/cumulative.svg)
+![Cumulative performance](benchmarks/full-step-graph/cumulative.svg)
 
 ## Earlier SoA / transfer benchmark
 
