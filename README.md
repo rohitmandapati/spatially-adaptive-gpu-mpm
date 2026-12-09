@@ -32,6 +32,6 @@ Use `--mode coarse` / `--mode fine` (writing `benchmark_coarse.csv` / `benchmark
 
 ## GPU benchmark results
 
-![Performance](gpu_sims/sa_gimp_water_2d/benchmarks/performance.png)
+![Performance](gpu_sims/sa_gimp_water_2d/benchmarks/performance.svg)
 
 [Measurements, method, and raw data](gpu_sims/sa_gimp_water_2d/README.md#performance).
