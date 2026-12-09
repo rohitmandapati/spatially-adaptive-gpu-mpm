@@ -12,7 +12,7 @@
 #include "gpu_types.cuh"
 
 #ifndef MPM_GRID_SOA
-#define MPM_GRID_SOA 0
+#define MPM_GRID_SOA 1
 #endif
 static_assert(MPM_GRID_SOA == 0 || MPM_GRID_SOA == 1, "MPM_GRID_SOA must be 0 or 1");
 

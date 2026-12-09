@@ -51,6 +51,7 @@ Use `--no-tiling` to select the original global-atomic P2G kernel.
 The default combines particle SoA, warp P2G, compact G2P, 128-thread P2G, fused
 maximum-speed reduction, Morton sorting, full-substep graphs and grid-node SoA.
 Set `-DMPM_GRID_LAYOUT=AOS` for the original grid layout.
+Direct `nvcc` builds also default to grid SoA; use `-DMPM_GRID_SOA=0` to select AoS.
 
 The [GB10 integration benchmark](benchmarks/frame-grid/README.md) measures
 43.4 ms/frame with grid SoA, versus 46.8 for the preceding combined solver.
