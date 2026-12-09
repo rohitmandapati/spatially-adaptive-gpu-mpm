@@ -64,6 +64,11 @@ class GpuWaterSim {
   gpu::Params params_;
   bool useGraph_ = false;
   int capacity_ = 0;
+  int particleBlocks_ = 1;  // grid for the grid-stride P2G / G2P kernels
+  // Merge keys: (type, i, j) packed into mergeKeyBits_ bits, coordinates mergeCoordBits_
+  // each; noMerge_ (all ones) marks particles that do not merge.
+  int mergeCoordBits_ = 0, mergeKeyBits_ = 64;
+  unsigned long long noMerge_ = ~0ull;
   int hostSteps_ = 0;  // eager mode only: decides when to merge
 
   cudaStream_t stream_ = nullptr;      // simulation

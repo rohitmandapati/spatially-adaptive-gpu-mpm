@@ -115,10 +115,14 @@ def summary(run, skip):
     }
     kern = table_sum(run, "cuda_gpu_kern_sum", 1)
     mem = table_sum(run, "cuda_gpu_mem_time_sum", 1)
+    # Inside a CUDA graph, nsys lists memset nodes as "memset32"-style kernels rather than
+    # [CUDA memset] operations; count them as memory time so modes compare like for like.
+    graph_memsets = sum(v[1] for name, v in run["tables"].get("cuda_gpu_kern_sum", {}).items()
+                        if name.startswith("memset") and len(v) > 1)
     if kern is not None:
-        s["kernel_ms"] = kern / 1e6
-    if mem is not None:
-        s["mem_ms"] = mem / 1e6
+        s["kernel_ms"] = (kern - graph_memsets) / 1e6
+    if mem is not None or graph_memsets:
+        s["mem_ms"] = ((mem or 0) + graph_memsets) / 1e6
     for name in ("cudaLaunchKernel", "cudaGraphLaunch", "cudaMemcpy", "cudaMemcpyAsync",
                  "cudaStreamSynchronize", "cudaEventSynchronize"):
         calls, ns = api(run, name)

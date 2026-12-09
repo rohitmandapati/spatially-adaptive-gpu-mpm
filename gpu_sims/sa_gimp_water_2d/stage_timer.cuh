@@ -26,7 +26,7 @@ namespace gpu {
 // Stages in the order they run within a step, then the per-frame host stages.
 enum class Stage : int {
   ClearGrid,        // cudaMemset of all grid nodes
-  StableDt,         // max |v| kernel + dt kernel (all on the GPU)
+  StableDt,         // max |v| kernel; its last block computes dt (all on the GPU)
   ParticlesToGrid,  // P2G scatter
   Restrict,         // ghost -> real, finest to coarsest, one launch per level
   UpdateGrid,       // grid velocity update + boundary conditions

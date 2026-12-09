@@ -44,8 +44,10 @@ as one CUDA graph and overlap each frame's output with the next frame. The basel
 per substep, with the GPU idle for 22--40\% of the time. After this change a frame is one
 \code{cudaGraphLaunch} with no host reads inside it, and the per-frame download runs on a
 second stream. This note explains each piece, how to run and profile it, and how to
-compare it with the baseline. It does not report new measurements: those come from
-running \file{scripts/nsys\_profile.sh} on the cluster.
+compare it with the baseline. Section~\ref{sec:results} has the first measurements: without
+the profiler, the first version ran at the baseline's speed (about 161\,$\mu$s per substep),
+because the GPU work it added cancelled the host waits it removed. A second round
+(Section~\ref{sec:round2}) cuts that added work; it has not been measured yet.
 \end{abstract}
 
 \tableofcontents
@@ -61,15 +63,17 @@ running \file{scripts/nsys\_profile.sh} on the cluster.
  & before (baseline, \code{0743268}) & now \\
 \midrule
 time step $\Delta t$ & speeds kernel + CUB max, copied to the host; host computes $\Delta t$ &
-  \code{maxSpeedKernel} (one block reduce + \code{atomicMax}) and \code{computeDtKernel}; $\Delta t$
-  stays on the GPU \\
+  \code{maxSpeedKernel} (block reduce + \code{atomicMax}; its last block computes $\Delta t$);
+  $\Delta t$ stays on the GPU \\
 particle count & on the host, read back after every split pass and twice per merge &
   \code{StepState::count} on the GPU only \\
-launch sizes & \code{count} particles & \code{capacity} slots; threads past the live count return \\
+launch sizes & \code{count} particles & light kernels: \code{capacity} slots, threads past the
+  count return; P2G, G2P: fixed grid of 64-thread blocks, looping over the count \\
 split & host loop, stop when a pass adds nothing & always $L-1$ passes; a pass with nothing
   to split is cheap \\
-merge & CUB calls sized by \code{count}, two counts copied back, buffers swapped &
-  all passes over \code{capacity}; counts stay on the GPU; result joined in place \\
+merge & CUB calls sized by \code{count}, 64-bit sort, two counts copied back, buffers
+  swapped & all passes over \code{capacity}; key packed into $\approx$20 bits; counts stay on
+  the GPU; result joined in place \\
 substep loop & host \code{for} loop over $t$ &
   WHILE conditional node, condition set on the GPU \\
 merge every 20 steps & host \code{if} & IF conditional node \\
@@ -131,34 +135,37 @@ IEEE bit pattern, read as an unsigned integer, orders the same way as the value,
 atomic max of the bits is the bits of the max. This gives exactly the value that
 \code{cub::DeviceReduce::Max} gave, in one kernel instead of three operations and a copy.
 
-\code{computeDtKernel} (one thread) then applies the same formula as before,
+The last block to finish, found with a counter of finished blocks in \code{StepState},
+then applies the same formula as before,
 \begin{equation}
   \Delta t = \min\!\Bigl(\frac{\mathrm{CFL}\,\Delta x}{c + v_{\max}},\;
   \frac{\rho\,\Delta x^2}{4\mu},\; t_{\text{frame}} - t\Bigr),
 \end{equation}
 with the constants computed once on the host, and clears \code{vmaxBits} for the next
-substep. \code{stepEndKernel} adds $\Delta t$ to $t$ and increments \code{steps}.
+substep. At the end of the substep, $\Delta t$ is added to $t$ and \code{steps} is
+incremented by the last block of the last split pass.
 
 \subsection{Launching without knowing the count}
 
-The host no longer knows how many particles there are, so particle kernels are launched
-over the buffer's capacity, $n_0\cdot 4^{L-1}$ (46{,}208 for the reference scene, 181 blocks of
-256 threads), and each thread returns if its index is at or past \code{state->count}. Idle
-threads cost far less than the host round trip they replace.
+The host no longer knows how many particles there are. The light particle kernels (max
+speed, split) are launched over the buffer's capacity, $n_0\cdot 4^{L-1}$ (46{,}208 for the
+reference scene, 181 blocks of 256 threads), and each thread returns if its index is at or
+past \code{state->count}. P2G and G2P, the heavy ones, run a fixed grid of two 64-thread
+blocks per SM (160 on the V100) and loop over the particles (a grid-stride loop), so they
+cover any count up to capacity; see Section~\ref{sec:round2}.
 
 \subsection{Split}
 
 Before, the host ran a split pass, copied the count back, and stopped once a pass added
-nothing. Now every substep runs exactly $L-1$ passes. Before each pass, a one-thread
-\code{splitPrepKernel} copies \code{count} into \code{passCount}; the split kernel examines
-only the first \code{passCount} particles, so children appended during a pass (with
-\code{atomicAdd} on \code{count}) wait for the next pass, as before. A pass with nothing to
-split is a single short kernel.
+nothing. Now every substep runs exactly $L-1$ passes. A pass examines only the first
+\code{passCount} particles, so children appended during the pass (with \code{atomicAdd} on
+\code{count}) wait for the next pass, as before. The last block of each pass sets
+\code{passCount = count} for the next one (\code{finishMergeKernel} keeps the two equal
+too). A pass with nothing to split is a single short kernel.
 
 If a split would exceed capacity, the kernel sets \code{overflow} and does not write its
-children; a final \code{splitPrepKernel} clamps \code{count} to capacity so no later kernel
-reads past the buffer. The host sees the flag when it collects the frame and throws, as
-before.
+children; the pass's last block clamps \code{count} to capacity so no later kernel reads
+past the buffer. The host sees the flag when it collects the frame and throws, as before.
 
 \subsection{Merge}
 
@@ -169,6 +176,9 @@ where to put the merged particles. Now:
   \item Every pass runs over \code{capacity} entries. \code{mergeKeysKernel} gives dead slots
     the no-merge key (all ones, so they sort last) and \code{keep = 0}, so the selects drop
     them.
+  \item The key packs (type, $i$, $j$) into just the bits they need (2 + 9 + 9 here, instead
+    of a 64-bit key), and the sort is told to look only at those bits: 3 radix passes
+    instead of 8. The order is the same as before.
   \item The run count and both select counts are written into \code{StepState}
     (\code{numRuns}, \code{kept}, \code{added}), not copied to the host.
   \item The two selects write to separate buffers (\code{spare}, \code{mergedCompact}), and
@@ -207,21 +217,20 @@ its body once if it is non-zero. A kernel sets the condition with
   \draw[ar, dashed] (begin) -- (while);
 
   \node[kern, below=12mm of begin, xshift=-6mm] (sub) {substep\\\scriptsize child graph:\\[-2pt]\scriptsize captured};
-  \node[setter, right=of sub] (sm) {\code{setMergeCond}\\\scriptsize steps \% 20 == 0};
+  \node[setter, right=of sub] (sm) {\code{setStepConds}\\\scriptsize IF: steps \% 20 == 0\\[-2pt]\scriptsize WHILE: $t < t_{\text{frame}}$};
   \node[cond, right=of sm] (if) {IF};
-  \node[setter, right=of if] (sl) {\code{setLoopCond}\\\scriptsize $t < t_{\text{frame}}$};
-  \draw[ar] (sub) -- (sm); \draw[ar] (sm) -- (if); \draw[ar] (if) -- (sl);
+  \draw[ar] (sub) -- (sm); \draw[ar] (sm) -- (if);
   \node[kern, below=8mm of if] (merge) {merge\\\scriptsize child graph: captured};
   \draw[ar, dotted] (if) -- (merge);
 
   \begin{scope}[on background layer]
-    \node[draw, rounded corners, fill=gray!5, fit=(sub)(sm)(if)(sl)(merge), inner sep=4mm,
+    \node[draw, rounded corners, fill=gray!5, fit=(sub)(sm)(if)(merge), inner sep=4mm,
           label={[font=\scriptsize]above left:WHILE body}] (body) {};
   \end{scope}
   \draw[ar, dotted] (while.south) -- (while.south |- body.north);
 \end{tikzpicture}
 \caption{The frame graph. Blue: work captured from the same functions eager mode launches
-directly. Orange: one-thread kernels that set conditions. Green: conditional nodes.}
+directly. Orange: the one-thread kernel that sets both conditions. Green: conditional nodes.}
 \label{fig:graph}
 \end{figure}
 
@@ -229,20 +238,22 @@ The top-level graph holds a single WHILE node. Its handle is created with defaul
 and \code{cudaGraphCondAssignDefault}, so the body always runs at least once per launch, as
 the host loop did. The body is:
 \begin{enumerate}[itemsep=2pt]
-  \item \textbf{substep}: a child graph captured from \code{enqueueSubstep()} (max speed,
-    $\Delta t$, grid clear, P2G, restrict, grid update, prolong, G2P, split passes, step end);
-  \item \textbf{\code{setMergeCondKernel}}: sets the IF condition to
-    \code{steps \% 20 == 0};
-  \item \textbf{IF}: its body is a child graph captured from \code{enqueueMerge()};
-  \item \textbf{\code{setLoopCondKernel}}: sets the WHILE condition to $t < t_{\text{frame}}$.
+  \item \textbf{substep}: a child graph captured from \code{enqueueSubstep()} (max speed and
+    $\Delta t$, grid clear, P2G, restrict, grid update, prolong, G2P, split passes, the last
+    of which ends the step);
+  \item \textbf{\code{setStepCondsKernel}}: sets the IF condition to
+    \code{steps \% 20 == 0} and the WHILE condition to $t < t_{\text{frame}}$;
+  \item \textbf{IF}: its body is a child graph captured from \code{enqueueMerge()}.
 \end{enumerate}
 
 \paragraph{Why this layout.} It uses only patterns the CUDA programming guide documents: a
 kernel upstream of an IF node in the same graph sets its condition, and a kernel inside a
-WHILE body sets the loop's own condition. The two setters are therefore plain kernel nodes
-added directly to the body graph, not captured inside the child graphs. The conditional
-bodies contain only kernels, memsets and child graphs, which the guide allows. The IF
-handle has no default; its setter runs before it in every iteration.
+WHILE body sets the loop's own condition, which is read when the body finishes. The setter
+is therefore a plain kernel node added directly to the body graph, not captured inside the
+child graphs. Setting the loop condition before the merge is safe because the merge does
+not change $t$. The conditional bodies contain only kernels, memsets and child graphs,
+which the guide allows. The IF handle has no default; the setter runs before it in every
+iteration. (The first version used two setters, one before the IF and one after it.)
 
 \subsection{How it is built}
 
@@ -255,10 +266,9 @@ body = addConditional(&loopNode, frameGraph_, ..., loop, cudaGraphCondTypeWhile)
 substep = capture([&] { enqueueSubstep(); });           // stream capture -> cudaGraph_t
 cudaGraphAddChildGraphNode(&substepNode, body, nullptr, 0, substep);
 cudaGraphConditionalHandleCreate(&merge, body, 0, 0);
-setMerge  = addSetterNode(body, substepNode, setMergeCondKernel, merge, state_);
-mergeBody = addConditional(&mergeNode, body, &setMerge, 1, merge, cudaGraphCondTypeIf);
+setConds  = addSetterNode(body, substepNode, merge, loop, state_);  // setStepCondsKernel
+mergeBody = addConditional(&mergeNode, body, &setConds, 1, merge, cudaGraphCondTypeIf);
 cudaGraphAddChildGraphNode(..., mergeBody, ..., capture([&] { enqueueMerge(); }));
-addSetterNode(body, mergeNode, setLoopCondKernel, loop, state_);
 
 cudaGraphInstantiate(&frameExec_, frameGraph_, 0);
 \end{lstlisting}
@@ -375,8 +385,11 @@ time} line is the end-to-end throughput of the whole loop, output included.
   \item ends by running \file{scripts/frame\_times.py} against the baseline, writing
     \file{<name>\_vs\_baseline.txt} and \file{<name>\_vs\_baseline.csv} in \file{timing/}.
 \end{itemize}
-Node-level graph tracing adds some overhead of its own, so compare graph and eager runs
-made with the same script.
+\textbf{Do not use these profiles for graph-mode wall time.} Node-level tracing
+instruments every node of the graph, and with about 25 nodes per substep it inflated the
+graph run from 162 to 243\,$\mu$s per substep (Section~\ref{sec:results}). Use the profiles
+to see which kernels ran and how long each took relative to the others, and measure wall
+time with plain runs.
 
 \subsection{Comparing runs: \file{scripts/frame\_times.py}}
 
@@ -392,30 +405,81 @@ It reads any run's text output (an nsys \file{.txt} or plain stdout) and prints:
     counts differ;
   \item totals: sim wall time, mean and median ms per frame (frame 0 left out by default),
     $\mu$s per substep, loop wall time;
-  \item from the nsys tables, if present: total kernel time, memset and copy time, and calls
+  \item from the nsys tables, if present: total kernel time, memset and copy time (graph
+    memset nodes, which nsys lists as \code{memset32} kernels, count as memory time), and calls
     and host time for \code{cudaLaunchKernel}, \code{cudaGraphLaunch}, \code{cudaMemcpy},
     \code{cudaMemcpyAsync}, \code{cudaStreamSynchronize} and \code{cudaEventSynchronize}.
 \end{itemize}
 It uses only the Python standard library, so it runs on the cluster.
 
-\subsection{What to expect}
+\subsection{Results of the first version}
+\label{sec:results}
+
+\begin{table}[H]
+\centering
+\begin{tabular}{@{}lrr@{}}
+\toprule
+$\mu$s per substep, V100, 10 frames & without nsys & under nsys \\
+\midrule
+baseline (\code{0743268}) & 161.1 & 211.4 \\
+eager (\code{--no-graph}) & 160.0 & 189.7 \\
+graph & 161.9 & 243.0 \\
+\bottomrule
+\end{tabular}
+\caption{First version (commit \code{d85f48b}). Unprofiled times were measured twice for the
+baseline (161.11, 161.18) and once for the other two.}
+\label{tab:results}
+\end{table}
 
 \begin{itemize}[itemsep=2pt]
-  \item \textbf{API calls.} \code{cudaLaunchKernel} should fall from about 19{,}000 per 10 frames
-    to about 20 (two small kernels per frame), \code{cudaGraphLaunch} should equal the number of
-    frames, and \code{cudaMemcpy} should fall from about 3{,}500 to near zero (the remaining copies
-    are the per-frame async ones).
-  \item \textbf{GPU idle time} should mostly disappear: the baseline's $\approx$37\,$\mu$s
-    per substep unprofiled ($\approx$84\,$\mu$s under nsys).
-  \item \textbf{Kernel time} will go up somewhat: particle kernels launch 181 blocks instead
-    of 12, split always runs its passes, and every merge sorts and selects over capacity and
-    copies survivors back. These are short kernels, but they are not free, and node-level
-    tracing makes them look longer.
-  \item \textbf{Net:} the baseline substep was $\approx$165\,$\mu$s with $\approx$128\,$\mu$s of
-    GPU work, so the ceiling for this change alone is roughly 1.3$\times$, less whatever the
-    extra kernel work costs. The grid passes (item 1 of the plan) remain the largest kernel
-    cost.
+  \item \textbf{The host round trips are gone}, as planned: under nsys, 19{,}211
+    \code{cudaLaunchKernel} calls became 56 plus 10 \code{cudaGraphLaunch} calls, and 3{,}465
+    blocking \code{cudaMemcpy} calls became 4.
+  \item \textbf{But the GPU work grew by about as much as the waiting shrank.} Per substep,
+    eager mode spent $\approx$17\,$\mu$s more in kernels than the baseline: P2G and G2P each
+    $\approx$3.5\,$\mu$s slower, about seven one-thread bookkeeping kernels
+    (\code{computeDt}, three \code{splitPrep}, \code{stepEnd}, two setters) at 1.6--3\,$\mu$s
+    each, an extra split pass, and merges over full capacity. Net: no change.
+  \item \textbf{Graph mode was no faster than eager.} A graph removes the host from the loop,
+    but each node still costs the GPU a microsecond or two to start after its predecessor, and
+    with about 25 small nodes per substep that adds up to roughly what eager mode spends on its
+    one host sync per substep.
+  \item \textbf{nsys distorted the graph run} (243 vs 162\,$\mu$s), as described above.
 \end{itemize}
+
+%==========================================================================================
+\section{Round 2: less work per substep}
+\label{sec:round2}
+
+The lesson of Table~\ref{tab:results} is that once the host is out of the loop, the number
+and size of kernels is what matters. Round 2 changes:
+\begin{enumerate}[itemsep=2pt]
+  \item \textbf{Bookkeeping rides on real kernels.} Using the last-block-done pattern (each
+    block bumps \code{StepState::blocksDone}; the block that sees the final count does the
+    bookkeeping and resets it), \code{maxSpeedKernel} computes $\Delta t$, each split pass
+    prepares the next and clamps on overflow, and the last split pass ends the step. The two
+    condition setters became one. Operations per substep (kernels plus the grid memset),
+    with $L = 3$: 18 in the first version's graph, 12 now (11 in eager mode, which has no
+    setter).
+  \item \textbf{P2G and G2P use 64-thread blocks on a fixed grid.} With 2{,}888 particles and
+    256-thread blocks, these latency-bound kernels ran on only 12 of the V100's 80 SMs. With
+    64-thread blocks the same particles spread over 46 SMs. The grid is fixed at two blocks
+    per SM, and each thread loops over particles, so the grid covers any count without
+    launching the 181 mostly empty blocks the first version did.
+  \item \textbf{Smaller merge sort.} The merge key is packed into $\approx$20 bits and the sort
+    only looks at those, so it does 3 radix passes instead of 8.
+\end{enumerate}
+Change 2 also applies to eager mode and is not specific to graphs; if it helps, it would
+have helped the baseline too. All three keep the arithmetic and the particle order the
+same, so step and particle counts should still match the baseline.
+
+To measure, run each mode a few times without nsys (from \file{gpu\_sims/sa\_gimp\_water\_2d}):
+\begin{lstlisting}[language=bash]
+for m in "" --no-graph; do srun -p v100 --gres=gpu:1 --time=0:05:00 \
+  ./build/sa_gimp_water -n 10 --no-render $m | tail -2; done
+\end{lstlisting}
+If graph mode is still no faster than eager mode after this round, the simpler eager mode
+(with the GPU-side step state and the output stream) is the better default.
 
 %==========================================================================================
 \section{Checking correctness}

@@ -53,6 +53,14 @@ section at the end. The script then compares the run with the original pre-graph
 `TIME_LIMIT`, `MODE`, `NAME`, `BASELINE` or `EXTRA_ARGS` to change the run; see the script
 header. Open the report in Nsight Systems, not Nsight Compute.
 
+nsys traces every graph node one by one (`--cuda-graph-trace=node`), which inflates
+graph-mode wall time a lot (243 vs 162 us/step in one test). Use these profiles to see
+which kernels ran; measure wall time with plain runs:
+
+```sh
+for m in "" --no-graph; do srun -p v100 --gres=gpu:1 --time=0:05:00 ./build/sa_gimp_water -n 10 --no-render $m | tail -2; done
+```
+
 ### Per-frame times and comparisons
 
 ```sh

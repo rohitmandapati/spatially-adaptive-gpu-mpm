@@ -83,6 +83,7 @@ struct StepState {
   int numRuns = 0;    // merge: runs of equal keys (CUB run-length encode output)
   int kept = 0;       // merge: surviving particles (CUB select output)
   int added = 0;      // merge: merged particles (CUB select output)
+  unsigned int blocksDone = 0;  // finished blocks of the running kernel (last-block-done)
 };
 
 }  // namespace gpu
