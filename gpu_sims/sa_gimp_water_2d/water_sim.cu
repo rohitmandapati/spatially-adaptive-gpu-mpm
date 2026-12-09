@@ -273,7 +273,8 @@ __global__ void restrictKernel(DeviceGrid g, int l) {
 }
 
 // One thread per node of all levels; real nodes only. (WaterSim::updateGrid)
-__global__ void updateGridKernel(DeviceGrid g, Params P, real dt) {
+__global__ void updateGridKernel(DeviceGrid g, Params P, real dt, const real* dtDevice) {
+  if (dtDevice) dt = *dtDevice;
   const int n = blockIdx.x * blockDim.x + threadIdx.x;
   if (n >= g.nodeCount()) return;
   if (g.kinds[n] != gpu::Real) return;
@@ -655,6 +656,9 @@ GpuWaterSim::GpuWaterSim(const AdaptiveGrid& grid, const WaterParams& params, re
     maxSpeedBits_ = &reinterpret_cast<DeviceScalars*>(deviceCount_)->maxSpeedBits;
     check(cudaMalloc(&speeds_, size_t(capacity_) * sizeof(real)));
     check(cudaMalloc(&maxSpeed_, sizeof(real)));
+    check(cudaMalloc(&dtDevice_, sizeof(real)));
+    check(cudaMallocHost(&dtHost_, sizeof(real)));
+    check(cudaStreamCreate(&graphStream_));
 
     const size_t n = capacity_;
     spare_ = allocateParticles(n);
@@ -692,6 +696,10 @@ GpuWaterSim::GpuWaterSim(const AdaptiveGrid& grid, const WaterParams& params, re
 GpuWaterSim::~GpuWaterSim() { releaseResources(); }
 
 void GpuWaterSim::releaseResources() noexcept {
+  if (graphExec_) cudaGraphExecDestroy(graphExec_);
+  if (graphStream_) cudaStreamDestroy(graphStream_);
+  cudaFreeHost(dtHost_);
+  cudaFree(dtDevice_);
   for (PhaseEvents& e : events_) { cudaEventDestroy(e.begin); cudaEventDestroy(e.end); }
   freeParticles(spare_);
   freeParticles(merged_);
@@ -716,7 +724,7 @@ void GpuWaterSim::download(std::vector<Particle>& out) const {
 // Same formula as WaterSim::stableDt, with the max speed reduced on the GPU.
 const char* GpuWaterSim::phaseName(int p) {
   static const char* names[] = {"stable_dt", "clear_grid", "p2g",   "restrict", "update_grid",
-                                "prolong",   "g2p",        "split", "merge",    "sort"};
+                                "prolong",   "g2p",        "split", "merge",    "sort", "grid_graph"};
   return names[p];
 }
 
@@ -784,9 +792,13 @@ void GpuWaterSim::advance(real frameDt) {
 void GpuWaterSim::step(real dt) {
   timed(kClearGrid, [&] { check(cudaMemset(grid_.nodes, 0, grid_.nodeCount() * sizeof(Node))); });
   timed(kP2G, [&] { particlesToGrid(); });
-  timed(kRestrict, [&] { restrictToReal(); });
-  timed(kUpdateGrid, [&] { updateGrid(dt); });
-  timed(kProlong, [&] { prolongToGhosts(); });
+  if (useGraph_)
+    timed(kGridGraph, [&] { gridSegmentGraph(dt); });
+  else {
+    timed(kRestrict, [&] { restrictToReal(); });
+    timed(kUpdateGrid, [&] { updateGrid(dt); });
+    timed(kProlong, [&] { prolongToGhosts(); });
+  }
   timed(kG2P, [&] { gridToParticles(dt); });
 
   timed(kSplit, [&] { splitParticles(); });
@@ -807,26 +819,48 @@ void GpuWaterSim::particlesToGrid() {
 }
 
 // Finest to coarsest, so ghosts receiving data from finer ghosts pass it on too.
-void GpuWaterSim::restrictToReal() {
+void GpuWaterSim::restrictToReal(cudaStream_t stream) {
   for (int l = grid_.finestLevel(); l > 0; l--) {
     const int r = grid_.res(l) + 1;
-    restrictKernel<<<blocks(r * r), kThreads>>>(grid_, l);
+    restrictKernel<<<blocks(r * r), kThreads, 0, stream>>>(grid_, l);
     checkLaunch();
   }
 }
 
-void GpuWaterSim::updateGrid(real dt) {
-  updateGridKernel<<<blocks(grid_.nodeCount()), kThreads>>>(grid_, params_, dt);
+void GpuWaterSim::updateGrid(real dt, cudaStream_t stream) {
+  updateGridKernel<<<blocks(grid_.nodeCount()), kThreads, 0, stream>>>(
+      grid_, params_, dt, stream ? dtDevice_ : nullptr);
   checkLaunch();
 }
 
 // Coarsest to finest, so every ghost's parents are already known.
-void GpuWaterSim::prolongToGhosts() {
+void GpuWaterSim::prolongToGhosts(cudaStream_t stream) {
   for (int l = 1; l <= grid_.finestLevel(); l++) {
     const int r = grid_.res(l) + 1;
-    prolongKernel<<<blocks(r * r), kThreads>>>(grid_, l);
+    prolongKernel<<<blocks(r * r), kThreads, 0, stream>>>(grid_, l);
     checkLaunch();
   }
+}
+
+void GpuWaterSim::gridSegmentGraph(real dt) {
+  // A blocking stream orders the graph with the surrounding legacy-default-stream work.
+  // The end-of-step scalar read completes this copy before dtHost_ is reused.
+  *dtHost_ = dt;
+  check(cudaMemcpyAsync(dtDevice_, dtHost_, sizeof(real), cudaMemcpyHostToDevice));
+  if (!graphExec_) {
+    cudaGraph_t graph;
+    check(cudaStreamBeginCapture(graphStream_, cudaStreamCaptureModeGlobal));
+    restrictToReal(graphStream_);
+    updateGrid(0, graphStream_);
+    prolongToGhosts(graphStream_);
+    check(cudaStreamEndCapture(graphStream_, &graph));
+    const cudaError_t result = cudaGraphInstantiate(&graphExec_, graph, 0);
+    cudaGraphDestroy(graph);
+    check(result);
+  }
+  check(cudaGraphLaunch(graphExec_, graphStream_));
+  if (count_ == 0 || (grid_.numLevels <= 1 && !fusedDt_))
+    check(cudaStreamSynchronize(graphStream_));
 }
 
 void GpuWaterSim::gridToParticles(real dt) {

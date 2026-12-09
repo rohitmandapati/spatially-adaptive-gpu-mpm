@@ -25,11 +25,12 @@ class GpuWaterSim {
   int steps() const { return steps_; }
   // Per-phase GPU timing (CUDA events) for the profile plot; off by default.
   enum Phase { kStableDt, kClearGrid, kP2G, kRestrict, kUpdateGrid, kProlong, kG2P, kSplit,
-               kMerge, kSort, kNumPhases };
+               kMerge, kSort, kGridGraph, kNumPhases };
   static const char* phaseName(int p);
   void enableProfile(bool on) { profile_ = on; }
   // Sums and clears the phase times (ms) recorded since the last call; syncs the device.
   std::array<double, kNumPhases> takeProfile();
+  void setGraph(bool on) { useGraph_ = on; }
   void setFusedDt(bool on) { fusedDt_ = on; vmaxValid_ = false; }
   void checkFusedDt(bool on) { checkFusedDt_ = on; }
   void setTiling(bool on) { tiling_ = on; }
@@ -43,9 +44,10 @@ class GpuWaterSim {
   void fetchScalars();
   real stableDt();
   void particlesToGrid();
-  void restrictToReal();
-  void updateGrid(real dt);
-  void prolongToGhosts();
+  void restrictToReal(cudaStream_t stream = nullptr);
+  void updateGrid(real dt, cudaStream_t stream = nullptr);
+  void prolongToGhosts(cudaStream_t stream = nullptr);
+  void gridSegmentGraph(real dt);
   void gridToParticles(real dt);
   void splitParticles();
   void mergeParticles();
@@ -67,6 +69,11 @@ class GpuWaterSim {
   int sortInterval_ = 10;  // steps between spatial sorts of the particle array
 
   bool tiling_ = true;
+  bool useGraph_ = true;
+  real* dtDevice_ = nullptr;
+  real* dtHost_ = nullptr;
+  cudaStream_t graphStream_ = nullptr;
+  cudaGraphExec_t graphExec_ = nullptr;
 
   real* speeds_ = nullptr;  // per-particle |v|, reduced in stableDt
   real* maxSpeed_ = nullptr;

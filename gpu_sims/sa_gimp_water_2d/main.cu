@@ -48,7 +48,7 @@ int main(int argc, char** argv) {
   std::string mode = "adaptive";  // adaptive | coarse | fine
   std::string out, csvPath;
   bool render = true, compare = false, cpuOnly = false, sort = true, profile = false, tiling = true;
-  bool fusedDt = true, checkFused = false;
+  bool fusedDt = true, checkFused = false, graph = true;
   int base = scene::kBaseRes;
   for (int a = 1; a < argc; a++) {
     if (!std::strcmp(argv[a], "-n") && a + 1 < argc) frames = std::atoi(argv[++a]);
@@ -60,13 +60,14 @@ int main(int argc, char** argv) {
     else if (!std::strcmp(argv[a], "--cpu-only")) cpuOnly = true;
     else if (!std::strcmp(argv[a], "--no-sort")) sort = false;
     else if (!std::strcmp(argv[a], "--no-tiling")) tiling = false;
+    else if (!std::strcmp(argv[a], "--no-graph")) graph = false;
     else if (!std::strcmp(argv[a], "--no-fused-dt")) fusedDt = false;
     else if (!std::strcmp(argv[a], "--check-fused-dt")) checkFused = true;
     else if (!std::strcmp(argv[a], "--profile")) profile = true;
     else if (!std::strcmp(argv[a], "--base-res") && a + 1 < argc) base = std::atoi(argv[++a]);
     else {
       std::printf("usage: %s [-n frames] [--mode adaptive|coarse|fine] [--out DIR] [--csv FILE] "
-                  "[--no-render] [--compare] [--cpu-only] [--no-sort] [--no-tiling] [--no-fused-dt] [--check-fused-dt] [--profile] [--base-res N]\n"
+                  "[--no-render] [--compare] [--cpu-only] [--no-sort] [--no-tiling] [--no-fused-dt] [--check-fused-dt] [--no-graph] [--profile] [--base-res N]\n"
                   "  --out DIR    frame directory (default frames_<mode>)\n"
                   "  --csv FILE   write per-frame timings (frame,particles,gpu_ms,cpu_ms)\n"
                   "  --no-render  skip writing frames\n"
@@ -129,6 +130,7 @@ int main(int argc, char** argv) {
     sim.enableProfile(profile);
     sim.setTiling(tiling);
     sim.setFusedDt(fusedDt);
+    sim.setGraph(graph);
     sim.checkFusedDt(checkFused);
 
     if (render) std::filesystem::create_directories(out);
