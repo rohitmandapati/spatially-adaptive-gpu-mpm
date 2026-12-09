@@ -155,6 +155,8 @@ int main(int argc, char** argv) {
     long timedSteps = 0;
     int timedFrames = 0;
 
+    double simWallMs = 0;  // sum of per-frame sim.advance() times
+    const auto loopStart = std::chrono::steady_clock::now();
     for (int f = 0; f < frames; f++) {
       const int stepsBefore = sim.steps();
       gpu::check(cudaDeviceSynchronize());
@@ -163,6 +165,7 @@ int main(int argc, char** argv) {
       gpu::check(cudaDeviceSynchronize());
       const double ms =
           std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+      simWallMs += ms;
 
       {
         gpu::ScopedStage stage(timer, gpu::Stage::Download);
@@ -208,6 +211,14 @@ int main(int argc, char** argv) {
       }
       std::fflush(stdout);
     }
+    const double loopWallMs = std::chrono::duration<double, std::milli>(
+                                  std::chrono::steady_clock::now() - loopStart).count();
+    // Sim wall: time in sim.advance() only. Loop wall: also download, render, stats,
+    // --compare and timing readback.
+    std::printf("\ntotal sim wall time: %.3f ms over %d frames, %d steps (%.3f ms/frame, %.2f us/step)\n",
+                simWallMs, frames, sim.steps(), simWallMs / std::max(frames, 1),
+                1e3 * simWallMs / std::max(sim.steps(), 1));
+    std::printf("total loop wall time: %.3f ms\n", loopWallMs);
     if (timing) printTimingSummary(timed, timedWallMs, timedSteps, timedFrames);
   } catch (const std::exception& e) {
     std::fprintf(stderr, "Error: %s\n", e.what());
