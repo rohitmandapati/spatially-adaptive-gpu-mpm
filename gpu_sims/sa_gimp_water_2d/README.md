@@ -51,7 +51,7 @@ Grid nodes keep their original layout. Build and run commands are unchanged.
 Measured on spark1 and spark2 (NVIDIA GB10), three trials of 40 frames.
 The first five frames are excluded. Times cover synchronized stepping; downloads and rendering are excluded.
 
-![Performance](benchmarks/performance.png)
+![Performance](benchmarks/performance.svg)
 
 | Node | Base | Upstream (ms/frame) | This branch (ms/frame) | Speedup |
 |---|---:|---:|---:|---:|
