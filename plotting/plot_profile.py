@@ -30,7 +30,8 @@ names = [c[3:] for c in keep]
 other = (df["gpu_ms"] - df[keep].sum(axis=1)).clip(lower=0)
 series = [df[c] for c in keep] + [other]
 labels = names + ["gaps/other"]
-colors = list(plt.get_cmap("tab10").colors)[: len(keep)] + ["lightgray"]
+cmap = plt.get_cmap("tab10" if len(keep) <= 10 else "tab20")
+colors = list(cmap.colors)[: len(keep)] + ["lightgray"]
 
 fig, ax = plt.subplots(figsize=(11, 5.5))
 ax.stackplot(df["frame"], *series, labels=labels, colors=colors, alpha=0.9)

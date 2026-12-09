@@ -9,6 +9,8 @@ and the CPU reference from plotting/sa_gimp_300/baseline/sa_gimp_benchmark.csv (
 Writes into plotting/sa_gimp_plots/:
   chain300_speedup.png     speedup vs CPU over all 300 frames, one bar per stage; styled like
                            the deck (gray stages, fastest stage blue, full bundle orange)
+  chain300_ms_per_frame.png  the same stages as ms/frame bars in the deck's style
+  chain300_particles.png   particle count over the 300 frames
   chain300_frame_time.png  GPU ms per frame for each stage (median of valid trials), with the
                            particle count in a panel underneath (shared frame axis, no dual axis)
 A trial is invalid if it hit the near-empty-node blow-up (about 72k steps, 2,888 particles at
@@ -81,6 +83,37 @@ style(ax, "x")
 fig.text(0.01, 0.01, note, fontsize=7.5, color=INK2)
 fig.tight_layout(rect=(0, 0.04, 1, 1))
 fig.savefig(out / "chain300_speedup.png", dpi=150)
+plt.close(fig)
+
+# 1b. ms/frame bars in the deck's style ("V100 \u00b7 ms / frame", lower is better)
+ms_vals = [1000 * gpu_s[key] / n_frames for key, _ in STAGES]
+ms_colors = [GRAY] * len(STAGES)
+fastest = min(range(len(STAGES)), key=lambda i: ms_vals[i] if STAGES[i][0] != "tuned" else 1e9)
+ms_colors[fastest] = BLUE
+ms_colors[[k for k, _ in STAGES].index("tuned")] = ORANGE
+fig, ax = plt.subplots(figsize=(10, 3.8))
+y = list(range(len(STAGES)))[::-1]
+ax.barh(y, ms_vals, color=ms_colors, height=0.6)
+for yi, v in zip(y, ms_vals):
+    ax.text(v + 0.6, yi, f"{v:.1f}", va="center", color=INK, fontsize=10)
+ax.set_yticks(y, [name for _, name in STAGES], color=INK)
+ax.set_xlim(0, max(ms_vals) * 1.2)
+ax.set_title(f"V100 \u00b7 ms / frame \u00b7 all {n_frames} frames", color=INK)
+style(ax, "x")
+fig.text(0.01, 0.01, note + " Lower is better.", fontsize=7.5, color=INK2)
+fig.tight_layout(rect=(0, 0.05, 1, 1))
+fig.savefig(out / "chain300_ms_per_frame.png", dpi=150)
+plt.close(fig)
+
+# 1c. particle count over the run (same physics in every stage)
+fig, ax = plt.subplots(figsize=(10, 3.8))
+ax.plot(frames["frame"], frames["particles"], color=INK, linewidth=1.8)
+ax.set_xlabel("Frame", color=INK2)
+ax.set_ylabel("Particles", color=INK2)
+ax.set_title("Particle count over the run (adaptive splitting, then merging)", color=INK, loc="left")
+style(ax, "y")
+fig.tight_layout()
+fig.savefig(out / "chain300_particles.png", dpi=150)
 plt.close(fig)
 
 # 2. GPU ms per frame by stage, particle count underneath

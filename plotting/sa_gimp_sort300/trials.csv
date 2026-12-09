@@ -1,0 +1,13 @@
+build,sort,trial,gpu_s_300_frames,end_steps,end_particles,valid
+gpu,sorton,1,11.684,50250,16727,1
+gpu,sorton,2,,,,0
+gpu,sorton,3,,,,0
+gpu,sortoff,1,11.064,50233,16607,1
+gpu,sortoff,2,11.062,50270,16640,1
+gpu,sortoff,3,11.077,50276,16613,1
+graph,sorton,1,10.691,50253,16697,1
+graph,sorton,2,10.696,50249,16757,1
+graph,sorton,3,10.686,50245,16682,1
+graph,sortoff,1,8.847,50274,16682,1
+graph,sortoff,2,8.819,50272,16805,1
+graph,sortoff,3,8.844,50281,16685,1
