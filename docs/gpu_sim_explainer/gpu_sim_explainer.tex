@@ -36,11 +36,13 @@
 \noindent
 This note explains the CUDA port of the spatially adaptive GIMP (SA-GIMP) water
 simulation: the data layout on the device, each kernel of a substep, and where the host
-and the GPU wait on each other. It then argues that, at the problem size we run, the
-simulation is limited by kernel-launch and host-synchronization overhead rather than by
-arithmetic or memory bandwidth, and proposes removing that overhead with CUDA graphs and
-streams. The last section gives a phased implementation plan, with the per-stage timing
-added in the first commit of this branch as the yardstick.
+and the GPU wait on each other. An Nsight Systems profile on a V100 shows that about
+60\% of a substep is GPU work, most of it grid passes over the whole dense fine level,
+and 22--40\% is GPU idle time caused by launch overhead and host round trips.
+Section~\ref{sec:ranked} ranks the optimizations by expected impact: sparse grid passes
+first, then removing host waits and capturing the step in CUDA graphs, then particle-kernel
+parallelism and stream-overlapped output. The graphs and streams design and its phased
+implementation plan follow.
 \end{abstract}
 
 \tableofcontents
@@ -272,7 +274,7 @@ launching it ($\sim$3--5\,$\mu$s from the host), and each synchronous copy adds 
 host$\leftrightarrow$device round trip ($\sim$10--20\,$\mu$s) during which the GPU is idle,
 because the host cannot issue the next stage until the copy returns. Our working
 hypothesis is that most of the 165\,$\mu$s is launch latency and idle time, not kernel
-execution. The CPU reference takes $\sim$335\,ms per frame, so the GPU is already $\sim$13$\times$
+execution. Section~\ref{sec:measured} tests this: it holds only in part. The CPU reference takes $\sim$335\,ms per frame, so the GPU is already $\sim$13$\times$
 faster, but far from what the hardware can do.
 
 \subsection{Measuring it: the stage timer}
@@ -308,8 +310,86 @@ time and (ii) host ms per launch comparable to gpu ms per stage. If instead a ke
 dominates (for instance p2g atomics at larger particle counts), kernel work should come
 first.
 
+\subsection{Measured: Nsight Systems profile}
+\label{sec:measured}
+
+\file{gpu\_sims/sa\_gimp\_water\_2d/timing/sa\_gimp\_nsys.txt} is a 10-frame
+\code{nsys} run (1{,}600 substeps, V100-PCIE, commit \code{0743268}, made with
+\file{scripts/nsys\_profile.sh}). Table~\ref{tab:measured} splits the sim wall time.
+
+\begin{table}[H]
+\centering
+\begin{tabular}{lrrr}
+\toprule
+ & total & per substep & share \\
+\midrule
+sim wall time (\code{sim.advance})         & 338.2 ms & 211\,$\mu$s & 100\% \\
+kernels (\code{cuda\_gpu\_kern\_sum})     & 182.2 ms & 114\,$\mu$s & 54\% \\
+memsets and copies                          & 22.1 ms  & 14\,$\mu$s  & 7\% \\
+\textbf{GPU busy}                          & 204.3 ms & 128\,$\mu$s & 60\% \\
+\textbf{GPU idle}                          & $\approx$134 ms & $\approx$84\,$\mu$s & $\approx$40\% \\
+\midrule
+\quad grid passes: prolong, restrict, update, clear & & $\approx$70\,$\mu$s & \\
+\quad particle kernels: p2g, g2p                    & & 39\,$\mu$s & \\
+\bottomrule
+\end{tabular}
+\caption{Where a substep goes under \code{nsys}.}
+\label{tab:measured}
+\end{table}
+
+\begin{itemize}[itemsep=2pt]
+  \item \textbf{Idle time is real but not dominant.} Tracing slows the host's CUDA calls,
+    so the profiled run takes 33.8\,ms per frame against $\sim$25\,ms without it. Without
+    the profiler, idle time is about $165 - 128 \approx 37\,\mu$s per substep, about 22\%.
+    It comes from $\sim$2 synchronous copies per substep (42\,$\mu$s average host
+    time against 1.5\,$\mu$s of copying) and 6.5\,$\mu$s per kernel launch, which the GPU
+    waits through whenever its queue has drained.
+  \item \textbf{Grid passes are the largest cost, and mostly wasted.} The grid has 74{,}588
+    ghost nodes and 10{,}389 real ones (level~1: 14{,}964 ghosts; level~2: 59{,}624). Every
+    level-$l$ point inside a coarser leaf is a ghost, so \code{prolong} interpolates and
+    \code{restrict} reads all of them every substep, and the memset clears all 86{,}915
+    nodes, although particles only reach ghosts near the refined band. The adaptive grid
+    currently does more grid work than a uniform $256^2$ grid (66{,}049 nodes).
+  \item \textbf{The CUB max reduce costs more on the host than on the GPU}: 27\,$\mu$s of
+    host time per call for $\sim$7\,$\mu$s of kernels (including \code{speedsKernel}).
+  \item \textbf{The stage timer distorts what it measures.} Its 16 event records per substep
+    add tens of microseconds of host time (246\,$\mu$s per substep with \code{--timing}).
+    Its ranking of stages is useful; its absolute times are not.
+  \item \textbf{The window is early in the run.} The count stays at 2{,}888 until frame~8 and
+    reaches 6{,}992 at frame~9 as particles split near the shelf. Longer runs will shift
+    time toward p2g and g2p.
+\end{itemize}
+
+\subsection{Optimizations ranked by expected impact}
+\label{sec:ranked}
+
+Savings are per substep, against $\sim$165\,$\mu$s unprofiled.
+
+\begin{enumerate}[itemsep=3pt]
+  \item \textbf{Sparse grid passes} ($\approx$50--60\,$\mu$s). The grid is static, so build,
+    once, lists of the ghosts a particle stencil can reach and of the real nodes; run
+    \code{restrict}, \code{prolong}, \code{update\_grid} and the clear over those lists
+    only.
+  \item \textbf{Remove host waits, then CUDA graphs} (up to $\approx$37\,$\mu$s idle plus
+    launch cost; $\approx$1.3$\times$ on its own, more once item 1 has shrunk the kernels).
+    First fuse the max speed into \code{g2p} (removes three launches and the CUB call), then
+    keep $\Delta t$ and the count on the device, make split and merge sync-free, and capture
+    the step and then the frame as a graph (Section~\ref{sec:proposal}, phases 1--6).
+  \item \textbf{Particle-kernel parallelism} (part of 39\,$\mu$s now, growing with the
+    particle count). p2g and g2p run 12 blocks on 80 SMs; use a warp or tile per particle or
+    cell-sorted particles with shared-memory accumulation. Check atomic contention with
+    \code{ncu} first.
+  \item \textbf{Stream-overlapped output} (render and download time per frame, only when
+    frames are written). Phase~7 of the plan.
+  \item \textbf{Cheaper merge} ($\approx$2--4\,$\mu$s amortized). Sort only the $\sim$18 key
+    bits in use (CUB's \code{begin\_bit} and \code{end\_bit}) instead of 64.
+  \item \textbf{Sampled stage timing} (measurement only). Time 1 substep in 20 so the
+    timer stops inflating wall time.
+\end{enumerate}
+
 %==========================================================================================
 \section{Proposal: CUDA graphs and streams}
+\label{sec:proposal}
 
 \subsection{Idea}
 
@@ -463,8 +543,9 @@ Kernel-level detail inside graphs comes from \code{nsys} (with
 %==========================================================================================
 \section{Implementation plan}
 
-Each phase is a separate commit (or small PR) that keeps the simulation correct and is
-measured with \code{--timing} on the V100 before moving on.
+This is the plan for item 2 of Section~\ref{sec:ranked}; item 1 (sparse grid passes)
+should land first. Each phase is a separate commit (or small PR) that keeps the simulation
+correct and is measured with \code{scripts/nsys\_profile.sh} on the V100 before moving on.
 
 \begin{table}[H]
 \centering
@@ -476,7 +557,7 @@ phase & work & done when \\
 0. Baseline &
   Stage timer (this branch's first commit). Run 60 frames with \code{--timing-csv};
   \code{nsys profile} one run. Record per-stage gpu/host ms, gpu idle share. &
-  Baseline table committed alongside the benchmark CSVs; hypothesis confirmed or rejected. \\
+  Done: \file{timing/sa\_gimp\_nsys.txt}; hypothesis partly confirmed (Section~\ref{sec:measured}). \\
 1. Explicit stream &
   Create \code{stream\_}; pass it to every kernel, memset, copy and CUB call. No
   behaviour change. &
