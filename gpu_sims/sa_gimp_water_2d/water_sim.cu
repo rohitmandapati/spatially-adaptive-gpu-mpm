@@ -561,7 +561,7 @@ __global__ void phaseEndKernel(const unsigned long long* starts, real* times, in
   times[phase] += (now - starts[phase]) * 1e-6;
 }
 
-#if CUDART_VERSION >= 13000
+#if CUDART_VERSION >= 12080
 __global__ void chooseFrameStepKernel(cudaGraphConditionalHandle choice, cudaGraphConditionalHandle loop,
     gpu::FrameState* frame, const int* overflow, bool finish,
     real* dt, unsigned long long* speedBits, const real* checkedSpeed, bool fused, bool verify,
@@ -586,7 +586,11 @@ cudaGraph_t conditionalBody(cudaGraphNode_t* node, cudaGraph_t graph,
   cudaGraphNodeParams p{};
   p.type = cudaGraphNodeTypeConditional;
   p.conditional.handle = handle; p.conditional.type = type; p.conditional.size = size;
+#if CUDART_VERSION >= 13000
   check(cudaGraphAddNode(node, graph, deps, nullptr, n, &p));
+#else
+  check(cudaGraphAddNode(node, graph, deps, n, &p));
+#endif
   if (bodies) std::copy(p.conditional.phGraph_out, p.conditional.phGraph_out + size, bodies);
   return p.conditional.phGraph_out[0];
 }
@@ -885,7 +889,7 @@ real GpuWaterSim::stableDt() {
 }
 
 void GpuWaterSim::advance(real frameDt) {
-#if CUDART_VERSION >= 13000
+#if CUDART_VERSION >= 12080
   if (useGraph_ && useFrameGraph_ && frameDt > 0) { advanceFrameGraph(frameDt); return; }
 #endif
   for (real t = 0; t < frameDt;) {
@@ -1081,7 +1085,7 @@ void GpuWaterSim::stepGraph(real dt) {
 }
 
 void GpuWaterSim::buildFrameGraph() {
-#if CUDART_VERSION >= 13000
+#if CUDART_VERSION >= 12080
   cudaGraph_t graph;
   check(cudaGraphCreate(&graph, 0));
   cudaGraphConditionalHandle loop, choice;
@@ -1114,7 +1118,11 @@ void GpuWaterSim::buildFrameGraph() {
   kp.kernelParams = args;
   cudaGraphNode_t chooseNode;
   check(cudaGraphAddKernelNode(&chooseNode, graph, &prepNode, 1, &kp));
+#if CUDART_VERSION >= 13000
   check(cudaGraphAddDependencies(graph, &chooseNode, &loopNode, nullptr, 1));
+#else
+  check(cudaGraphAddDependencies(graph, &chooseNode, &loopNode, 1));
+#endif
   cudaGraphNode_t selected;
   cudaGraph_t branches[4];
   conditionalBody(&selected, body, nullptr, 0, choice, cudaGraphCondTypeSwitch, 4, branches);

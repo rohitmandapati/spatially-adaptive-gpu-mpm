@@ -1,0 +1,127 @@
+{
+  "gpu": {
+    "commit": "6298d71f15dd76f8b5fa152e0b9e28f93c71cd35",
+    "options": {},
+    "cuda_compatibility_patch": [],
+    "sha256": {
+      "gpu_sims/sa_gimp_water_2d/main.cu": "9b168687ba17ee454977aaa679d39c6360170b9cb474dc957eb4875c5581d6b8",
+      "gpu_sims/sa_gimp_water_2d/water_sim.cu": "5cd227033bd966758b9ac6f756d04d088dab1c7db99c9772fcd9feaacde536b4",
+      "gpu_sims/sa_gimp_water_2d/device_grid.cuh": "6d85f35f87b5357c16cb64ddb0348915e6689f6bb100db06e2aa504e5b8afe57",
+      "gpu_sims/sa_gimp_water_2d/gimp.cuh": "69669f1d39f7cd0ea265aeff3994cfd5f4b7cdd84c851f26461f503e550e633d",
+      "gpu_sims/sa_gimp_water_2d/gpu_types.cuh": "35e9053bf5360cf1df18c09eee4392f4b3be9337b87cc7a17eda3bb41e5f0be8",
+      "gpu_sims/sa_gimp_water_2d/water_sim.cuh": "f43e256ca94f4b135fac6d69c2d5328da7b556580867fa111803a4202a21b552"
+    }
+  },
+  "soa": {
+    "commit": "0603a34255c91f55718fc46e3e275c978316e747",
+    "options": {},
+    "cuda_compatibility_patch": [],
+    "sha256": {
+      "gpu_sims/sa_gimp_water_2d/main.cu": "9b168687ba17ee454977aaa679d39c6360170b9cb474dc957eb4875c5581d6b8",
+      "gpu_sims/sa_gimp_water_2d/water_sim.cu": "0e9538733cf057f8e2cc850041782db395de7d69e9a6044e4ecb4475f628c4b9",
+      "gpu_sims/sa_gimp_water_2d/device_grid.cuh": "6d85f35f87b5357c16cb64ddb0348915e6689f6bb100db06e2aa504e5b8afe57",
+      "gpu_sims/sa_gimp_water_2d/gimp.cuh": "69669f1d39f7cd0ea265aeff3994cfd5f4b7cdd84c851f26461f503e550e633d",
+      "gpu_sims/sa_gimp_water_2d/gpu_types.cuh": "45c5ae0c0084100c552411db5782bcbd40ed0ed32b5d17b8c518dfcf56f9d5a7",
+      "gpu_sims/sa_gimp_water_2d/water_sim.cuh": "98a5f085d8bd679611ddffd40ef9aa95451657c9aa15009df13973a86dcb3eec"
+    }
+  },
+  "tiling": {
+    "commit": "938f7fb41a508a681f0868908e96d0d6ad433f29",
+    "options": {
+      "MPM_COMPACT_G2P": "OFF",
+      "MPM_P2G_THREADS": "256"
+    },
+    "cuda_compatibility_patch": [],
+    "sha256": {
+      "gpu_sims/sa_gimp_water_2d/main.cu": "6b89cbc621ffd7baee6aa19438401ce63c8be3639152efecd13ba81e0b180ceb",
+      "gpu_sims/sa_gimp_water_2d/water_sim.cu": "06f90b457f670e101814649147e7a3ed6264df3b89a3897df1afddb75f158a90",
+      "gpu_sims/sa_gimp_water_2d/device_grid.cuh": "6d85f35f87b5357c16cb64ddb0348915e6689f6bb100db06e2aa504e5b8afe57",
+      "gpu_sims/sa_gimp_water_2d/gimp.cuh": "69669f1d39f7cd0ea265aeff3994cfd5f4b7cdd84c851f26461f503e550e633d",
+      "gpu_sims/sa_gimp_water_2d/gpu_types.cuh": "5d2e5d66d25e9b026e687e51deb9942cec8002e315a03f1e560fcae6fc822cda",
+      "gpu_sims/sa_gimp_water_2d/water_sim.cuh": "9b5bfedc711ac90e0d9fbf8673e207b95b04a4a8ff696ae34a838dbf8dca9589"
+    }
+  },
+  "compact": {
+    "commit": "938f7fb41a508a681f0868908e96d0d6ad433f29",
+    "options": {
+      "MPM_COMPACT_G2P": "ON",
+      "MPM_P2G_THREADS": "256"
+    },
+    "cuda_compatibility_patch": [],
+    "sha256": {
+      "gpu_sims/sa_gimp_water_2d/main.cu": "6b89cbc621ffd7baee6aa19438401ce63c8be3639152efecd13ba81e0b180ceb",
+      "gpu_sims/sa_gimp_water_2d/water_sim.cu": "06f90b457f670e101814649147e7a3ed6264df3b89a3897df1afddb75f158a90",
+      "gpu_sims/sa_gimp_water_2d/device_grid.cuh": "6d85f35f87b5357c16cb64ddb0348915e6689f6bb100db06e2aa504e5b8afe57",
+      "gpu_sims/sa_gimp_water_2d/gimp.cuh": "69669f1d39f7cd0ea265aeff3994cfd5f4b7cdd84c851f26461f503e550e633d",
+      "gpu_sims/sa_gimp_water_2d/gpu_types.cuh": "5d2e5d66d25e9b026e687e51deb9942cec8002e315a03f1e560fcae6fc822cda",
+      "gpu_sims/sa_gimp_water_2d/water_sim.cuh": "9b5bfedc711ac90e0d9fbf8673e207b95b04a4a8ff696ae34a838dbf8dca9589"
+    }
+  },
+  "p2g128": {
+    "commit": "938f7fb41a508a681f0868908e96d0d6ad433f29",
+    "options": {
+      "MPM_COMPACT_G2P": "ON",
+      "MPM_P2G_THREADS": "128"
+    },
+    "cuda_compatibility_patch": [],
+    "sha256": {
+      "gpu_sims/sa_gimp_water_2d/main.cu": "6b89cbc621ffd7baee6aa19438401ce63c8be3639152efecd13ba81e0b180ceb",
+      "gpu_sims/sa_gimp_water_2d/water_sim.cu": "06f90b457f670e101814649147e7a3ed6264df3b89a3897df1afddb75f158a90",
+      "gpu_sims/sa_gimp_water_2d/device_grid.cuh": "6d85f35f87b5357c16cb64ddb0348915e6689f6bb100db06e2aa504e5b8afe57",
+      "gpu_sims/sa_gimp_water_2d/gimp.cuh": "69669f1d39f7cd0ea265aeff3994cfd5f4b7cdd84c851f26461f503e550e633d",
+      "gpu_sims/sa_gimp_water_2d/gpu_types.cuh": "5d2e5d66d25e9b026e687e51deb9942cec8002e315a03f1e560fcae6fc822cda",
+      "gpu_sims/sa_gimp_water_2d/water_sim.cuh": "9b5bfedc711ac90e0d9fbf8673e207b95b04a4a8ff696ae34a838dbf8dca9589"
+    }
+  },
+  "graphs": {
+    "commit": "3fdec9710b92b7bf6472813922133945d7b6f460",
+    "options": {
+      "MPM_GRID_LAYOUT": "AOS"
+    },
+    "cuda_compatibility_patch": [
+      "water_sim.cu"
+    ],
+    "sha256": {
+      "gpu_sims/sa_gimp_water_2d/main.cu": "bbaf9136fb420acdb38220b3453ef244ac309a2b2df57d4668a1bea2e7151c20",
+      "gpu_sims/sa_gimp_water_2d/water_sim.cu": "3195bd7e76b52c5fab80b1f7563db5f26430eb75b75bf5e348ef7dfea120d880",
+      "gpu_sims/sa_gimp_water_2d/device_grid.cuh": "ad9f93639fc5cf4dc32a6794f06b9882f5a59ad24cbdc508aaaee39119cf582e",
+      "gpu_sims/sa_gimp_water_2d/gimp.cuh": "69669f1d39f7cd0ea265aeff3994cfd5f4b7cdd84c851f26461f503e550e633d",
+      "gpu_sims/sa_gimp_water_2d/gpu_types.cuh": "5d2e5d66d25e9b026e687e51deb9942cec8002e315a03f1e560fcae6fc822cda",
+      "gpu_sims/sa_gimp_water_2d/water_sim.cuh": "55d53d4540386facbba3329d75e0f1ea90e4986eca821382f4a96b26cdc4bf0f"
+    }
+  },
+  "grid": {
+    "commit": "3fdec9710b92b7bf6472813922133945d7b6f460",
+    "options": {
+      "MPM_GRID_LAYOUT": "SOA"
+    },
+    "cuda_compatibility_patch": [
+      "water_sim.cu"
+    ],
+    "sha256": {
+      "gpu_sims/sa_gimp_water_2d/main.cu": "bbaf9136fb420acdb38220b3453ef244ac309a2b2df57d4668a1bea2e7151c20",
+      "gpu_sims/sa_gimp_water_2d/water_sim.cu": "3195bd7e76b52c5fab80b1f7563db5f26430eb75b75bf5e348ef7dfea120d880",
+      "gpu_sims/sa_gimp_water_2d/device_grid.cuh": "ad9f93639fc5cf4dc32a6794f06b9882f5a59ad24cbdc508aaaee39119cf582e",
+      "gpu_sims/sa_gimp_water_2d/gimp.cuh": "69669f1d39f7cd0ea265aeff3994cfd5f4b7cdd84c851f26461f503e550e633d",
+      "gpu_sims/sa_gimp_water_2d/gpu_types.cuh": "5d2e5d66d25e9b026e687e51deb9942cec8002e315a03f1e560fcae6fc822cda",
+      "gpu_sims/sa_gimp_water_2d/water_sim.cuh": "55d53d4540386facbba3329d75e0f1ea90e4986eca821382f4a96b26cdc4bf0f"
+    }
+  },
+  "tuned": {
+    "commit": "c75dfdb2c3e96261691c586c5ddeac2b6b868a91",
+    "options": {
+      "MPM_GRID_LAYOUT": "SOA"
+    },
+    "cuda_compatibility_patch": [
+      "water_sim.cu"
+    ],
+    "sha256": {
+      "gpu_sims/sa_gimp_water_2d/main.cu": "bbaf9136fb420acdb38220b3453ef244ac309a2b2df57d4668a1bea2e7151c20",
+      "gpu_sims/sa_gimp_water_2d/water_sim.cu": "e2a1282c2e1f6b50b6b50c991b6d270ba0d9af91abbe244c4fc42d5237f9cca0",
+      "gpu_sims/sa_gimp_water_2d/device_grid.cuh": "ad9f93639fc5cf4dc32a6794f06b9882f5a59ad24cbdc508aaaee39119cf582e",
+      "gpu_sims/sa_gimp_water_2d/gimp.cuh": "69669f1d39f7cd0ea265aeff3994cfd5f4b7cdd84c851f26461f503e550e633d",
+      "gpu_sims/sa_gimp_water_2d/gpu_types.cuh": "5d2e5d66d25e9b026e687e51deb9942cec8002e315a03f1e560fcae6fc822cda",
+      "gpu_sims/sa_gimp_water_2d/water_sim.cuh": "8a3f0c4a3f8d3e389694fea1d30bdf9a1eaa3722e5a754b297feca89cc908da6"
+    }
+  }
+}

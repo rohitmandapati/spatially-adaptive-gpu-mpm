@@ -28,7 +28,7 @@ python3 make_apng.py frames_adaptive gpu_adaptive.png 60
 | `--no-sort` | Disable periodic particle sorting |
 | `--no-fused-dt` | Run maximum-speed reduction separately |
 | `--no-graph` | Use eager kernel launches |
-| `--frame-graph` | Capture the whole frame loop (experimental, CUDA 13+) |
+| `--frame-graph` | Capture the whole frame loop (experimental, CUDA 12.8+) |
 
 ## Optimizations
 
@@ -63,3 +63,10 @@ standalone reproducer.
 Earlier results: [SoA and transfers](benchmarks/README.md),
 [Hari’s fused reduction and grid graphs](benchmarks/hari-integration/README.md),
 [full-substep graphs](benchmarks/full-step-graph/README.md).
+
+## V100 results
+
+The [V100 rerun](benchmarks/v100/README.md) measures every cumulative stage again
+on one node. Substep graphs are the fastest measured stage at 35.83 ms/frame;
+the full combined version takes 42.56 ms/frame. The GB10 ranking does not carry
+over to this run. Build with `-DCMAKE_CUDA_ARCHITECTURES=70` and CUDA 12.9.

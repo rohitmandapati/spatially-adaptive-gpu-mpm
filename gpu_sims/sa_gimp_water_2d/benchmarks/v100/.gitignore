@@ -1,0 +1,9 @@
+sources/
+build-*/
+validation-*/
+results/
+*-build.log
+*-validation-build.log
+cpu-*.out
+gpu-*.out
+controls-*.out
