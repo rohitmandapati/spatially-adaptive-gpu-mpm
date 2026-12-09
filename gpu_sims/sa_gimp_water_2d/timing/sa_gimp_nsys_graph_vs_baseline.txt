@@ -1,0 +1,41 @@
+# baseline: timing/sa_gimp_nsys.txt
+#   0743268  original (no 'execution:' line: before CUDA graphs)
+# run:      timing/sa_gimp_nsys_graph.txt
+#   d85f48b  graph (one CUDA graph launch per frame, output overlapped)
+
+  frame   base ms    run ms  speedup base steps run steps base parts run parts
+      0    32.640    36.690    0.89x        152       152       2888      2888
+      1    32.500    37.390    0.87x        306       306       2888      2888
+      2    32.970    37.830    0.87x        462       462       2888      2888
+      3    32.690    37.800    0.86x        619       619       2888      2888
+      4    33.450    38.560    0.87x        778       778       2888      2888
+      5    33.820    38.950    0.87x        939       939       2888      2888
+      6    34.490    39.700    0.87x       1102      1102       2888      2888
+      7    34.420    39.660    0.87x       1266      1266       2888      2888
+      8    34.850    40.270    0.87x       1432      1432       3116      3116
+      9    36.360    41.870    0.87x       1600      1600       6992      6992
+
+                                   baseline          run     change
+  sim wall time (ms)                338.192      388.719      0.87x
+  mean ms/frame                      33.950       39.114      0.87x
+  median ms/frame                    33.820       38.950      0.87x
+  us/step                            211.37       242.95      0.87x
+  loop wall time (ms)               340.917      389.975      0.87x
+  GPU kernel time (ms)              182.198      274.478      0.66x
+  GPU memset+copy time (ms)          22.111        4.499      4.91x
+  cudaLaunchKernel calls              19211           56
+  cudaLaunchKernel host ms          124.440        1.122
+  cudaGraphLaunch calls                   0           10
+  cudaGraphLaunch host ms             0.000        0.313
+  cudaMemcpy calls                     3465            4
+  cudaMemcpy host ms                147.342        0.263
+  cudaMemcpyAsync calls                   0           20
+  cudaMemcpyAsync host ms             0.000        0.195
+  cudaStreamSynchronize calls             0            3
+  cudaStreamSynchronize host ms        0.000        0.038
+  cudaEventSynchronize calls              0           10
+  cudaEventSynchronize host ms        0.000      387.368
+
+  change = baseline / run (above 1 means the run is faster or smaller). Means and medians skip the first 1 frame(s).
+
+wrote timing/sa_gimp_nsys_graph_vs_baseline.csv
