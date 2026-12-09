@@ -46,7 +46,21 @@ G2P uses compact scalar stencil weights while preserving full support and FP64 a
 The tested defaults are `MPM_COMPACT_G2P=ON` and `MPM_P2G_THREADS=128`.
 Use `--no-tiling` to select the original global-atomic P2G kernel.
 
-## Performance
+## Fused reduction and CUDA graphs
+
+G2P now reduces the maximum particle speed while velocities are in registers.
+The result is read with the particle count after splitting; merges invalidate
+that cache. The grid restriction/update/prolongation sequence is captured once
+and replayed with the current time step. Both paths are enabled by default;
+`--no-fused-dt` and `--no-graph` disable them independently.
+
+The [cumulative base-64 benchmark](benchmarks/hari-integration/README.md) measures
+51.1 ms/frame with fusion and 51.0 ms/frame with graph replay. Fusion cuts 5.4%
+from the previous combined version; graph replay adds no clear gain on this case.
+
+![Cumulative performance](benchmarks/hari-integration/cumulative.svg)
+
+## Earlier SoA / transfer benchmark
 
 Measured on spark1 and spark2 (NVIDIA GB10), three trials of 40 frames.
 The first five frames are excluded. Times cover synchronized stepping; downloads and rendering are excluded.
