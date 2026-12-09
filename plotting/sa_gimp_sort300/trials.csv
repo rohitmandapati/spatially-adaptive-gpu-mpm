@@ -11,3 +11,9 @@ graph,sorton,3,10.686,50245,16682,1
 graph,sortoff,1,8.847,50274,16682,1
 graph,sortoff,2,8.819,50272,16805,1
 graph,sortoff,3,8.844,50281,16685,1
+fused,sortoff,1,8.718,50284,16736,1
+fused,sortoff,2,22.269,114402,2888,0
+fused,sortoff,3,8.760,50278,16811,1
+tuned,sortoff,1,10.445,50254,16784,1
+tuned,sortoff,2,10.335,50252,16703,1
+tuned,sortoff,3,10.395,50255,16691,1

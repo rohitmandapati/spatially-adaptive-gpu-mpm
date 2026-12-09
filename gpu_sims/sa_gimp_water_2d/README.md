@@ -81,7 +81,12 @@ on and off. Substep-graph build (the deck's best stage): 35.6 ms/frame with the 
 without, so the sort is +20.9%; without it that stage is about 53x the CPU over 300 frames
 instead of 44x. Original GPU baseline: 38.9 vs 36.9 ms/frame (+5.6%), but only 1 of its 3
 sort-on trials finished (the others hit the stall above), so treat that one as a single
-sample. The cumulative benchmark and the deck keep the sort on.
+sample. With the sort off, all four deck stages in ms/frame: baseline 36.9, + fused max 29.1,
++ substep graph 29.5, full bundle 34.6 (45x CPU). So the fused-max and substep-graph stages are
+the fastest configurations measured, about 29 ms/frame (53-54x CPU, a tie within trial noise),
+and the full bundle stays about 17% slower than them even without the sort. One fused-max
+sort-off trial hit the stall and is excluded. The cumulative benchmark and the deck keep the
+sort on.
 
 **Per-step overhead dominates at the default scene.** From `--profile` over 300 frames on the original port (pre-SoA):
 P2G 19%, G2P 17%, grid passes (clear, restrict, update, prolong) ~33%, `stable_dt` 10%,
